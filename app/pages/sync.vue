@@ -1,8 +1,18 @@
 <script setup lang="ts">
 import { describeApiError } from '#shared/utils/apiError'
 import type { MeState } from '#shared/utils/auth'
-import { spreadsheetIdFrom, spreadsheetIdWasParsedFromLink } from '#shared/utils/sync'
-import type { ImportPageResponse, SourceConfigResponse, SourcePreviewResponse, SyncSource } from '#shared/utils/sync'
+import {
+  SOURCE_NAME_MAX_LENGTH,
+  spreadsheetIdFrom,
+  spreadsheetIdWasParsedFromLink,
+  type DriveFileEntry,
+  type DriveFileListResponse,
+  type ImportPageResponse,
+  type SheetNamesResponse,
+  type SourceConfigResponse,
+  type SourcePreviewResponse,
+  type SyncSource,
+} from '#shared/utils/sync'
 import { formatJst, type ScanConfigResponse } from '#shared/utils/scan'
 import { OFFLINE_ITEM_MAX, OFFLINE_PAGE_BATCH, type OfflineMeta } from '#shared/utils/offline'
 import { purgeDeviceData, type OfflineItemRow } from '~/utils/offlineStore'
@@ -55,6 +65,89 @@ const enabledFlag = ref(true)
 const resolvedSpreadsheetId = computed(() => spreadsheetIdFrom(spreadsheetId.value))
 /** リンクから拾ったときの案内(ID そのもののときは出さない)。 */
 const parsedFromLink = computed(() => spreadsheetIdWasParsedFromLink(spreadsheetId.value))
+
+// ── ファイルブラウザ(Drive のシート一覧から選ぶ)──────────────────
+/** 「+ データセットを追加」が付ける仮の名前。ファイルを選ぶとこの名前をファイル名に置き換える。 */
+const AUTO_DATASET_NAME_RE = /^新しいデータセット \d+$/
+
+const browsing = ref(false)
+const driveSearch = ref('')
+const driveFiles = ref<DriveFileEntry[]>([])
+const driveNote = ref<string | null>(null)
+/** 一覧から選んだファイル(ID 欄を直接編集すると消える = 表示は現在の ID に従う)。 */
+const pickedFile = ref<DriveFileEntry | null>(null)
+
+const loadingSheetNames = ref(false)
+const sheetNames = ref<string[]>([])
+const sheetNamesNote = ref<string | null>(null)
+
+/** ID 欄が変わったら、前のシートの情報(選んだファイル・タブ一覧)は捨てて再取得できるようにする。 */
+watch(resolvedSpreadsheetId, (id) => {
+  pickedFile.value = id && pickedFile.value && pickedFile.value.id === id ? pickedFile.value : null
+  sheetNames.value = []
+  sheetNamesNote.value = null
+})
+
+/**
+ * サービスアカウントに共有されているスプレッドシートの一覧を出す(`GET /api/drive-files`)。
+ * 検索語が空は全一覧(更新日時新しい順、上位 50件)。
+ * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
+ */
+async function browseFiles(): Promise<void> {
+  if (browsing.value) return
+  browsing.value = true
+  driveNote.value = null
+  try {
+    const res = await $fetch<DriveFileListResponse>('/api/drive-files', {
+      query: driveSearch.value.trim() ? { search: driveSearch.value.trim() } : {},
+      headers: useRequestHeaders(['cookie']),
+    })
+    driveFiles.value = res.files
+    driveNote.value = res.ok
+      ? res.files.length === 0
+        ? `該当するシートがありません${res.search ? ` (検索: "${res.search}")` : ''}。シートをサービスアカウント(${serviceAccountEmail.value ?? '鍵未設定'})に共有してください`
+        : `共有されているシート ${res.files.length}件${res.truncated ? '(上位のみ。ファイル名で絞り込んでください)' : ''} — 選ぶと ID とワークシートのタブがこの欄に写ります`
+      : (res.error ?? 'シートの一覧を取得できません(Drive API が有効か、サービスアカウントのアクセス権を確認してください)')
+  } catch (e) {
+    driveFiles.value = []
+    driveNote.value = describeError(e)
+  } finally {
+    browsing.value = false
+  }
+}
+
+/** 選んだシートのワークシート名の一覧を引く(タブを名前で選ぶため。リンクの `#gid=` は名前にならない)。 */
+async function loadSheetNames(id: string): Promise<void> {
+  if (!id || loadingSheetNames.value) return
+  loadingSheetNames.value = true
+  sheetNamesNote.value = null
+  try {
+    const res = await $fetch<SheetNamesResponse>('/api/sheet-names', {
+      query: { spreadsheetId: id },
+      headers: useRequestHeaders(['cookie']),
+    })
+    sheetNames.value = res.ok ? res.titles : []
+    sheetNamesNote.value = res.ok ? null : (res.error ?? 'ワークシートの一覧を取得できません')
+  } catch (e) {
+    sheetNames.value = []
+    sheetNamesNote.value = describeError(e)
+  } finally {
+    loadingSheetNames.value = false
+  }
+}
+
+/** ファイルを選ぶ → ID 欄に写し、仮の名前をファイル名に直し、そのシートのタブ一覧を引く。 */
+function pickFile(f: DriveFileEntry): void {
+  pickedFile.value = f
+  spreadsheetId.value = f.id
+  worksheet.value = ''
+  driveNote.value = `"${f.name}" を選びました(このシートのタブ一覧を読み込んでいます)`
+  // 自動命名(未保存の新規ドラフト)や空の名前は、選んだシート名をそのまま表示名にする
+  if (!name.value.trim() || AUTO_DATASET_NAME_RE.test(name.value)) {
+    name.value = f.name.slice(0, SOURCE_NAME_MAX_LENGTH)
+  }
+  void loadSheetNames(f.id)
+}
 
 function loadForm(source: SyncSource | null): void {
   if (!source) return
@@ -369,6 +462,8 @@ function sampleEntries(row: { payload: Record<string, string> }): string {
 }
 
 const serviceAccountConfigured = computed(() => configState.value?.serviceAccountConfigured ?? false)
+/** シートを共有する先のアドレス(一覧が空のときの案内に載せる)。鍵が無いときは null。 */
+const serviceAccountEmail = computed(() => configState.value?.serviceAccountEmail ?? null)
 const rowMissing = computed(() => configState.value?.rowMissing ?? false)
 /** 端末のローカルコピーの表示(複数保持。作業中のコピーを先頭に書く)。 */
 const mirrorLabel = computed(() => {
@@ -426,18 +521,57 @@ const workingSourceId = computed(() => activeSourceId.value)
       <label class="label" for="dsName">表示名(選択に出る名前)</label>
       <input id="dsName" class="field" v-model="name" placeholder="例: 2026 本番のチケット" />
 
-      <label class="label" for="spreadsheetId">スプレッドシート ID または シートのリンク</label>
+      <label class="label" for="spreadsheetId">スプレッドシート(下の「ファイルを探す」で選ぶか、ID / シートのリンクを直接入力)</label>
       <input
         id="spreadsheetId"
         class="field"
         v-model="spreadsheetId"
         placeholder="例: https://docs.google.com/spreadsheets/d/1Abc-…/edit#gid=0(ID だけでも可)"
       />
+
+      <div class="browser">
+        <div class="browser-bar">
+          <input
+            id="driveSearch"
+            class="field grow"
+            v-model="driveSearch"
+            placeholder="ファイル名で検索(空 = 共有されているシートの一覧)"
+            @keydown.enter.prevent="browseFiles"
+          />
+          <button class="btn secondary" type="button" :disabled="browsing || !serviceAccountConfigured" @click="browseFiles">
+            {{ browsing ? '検索中…' : 'ファイルを探す' }}
+          </button>
+        </div>
+        <p class="muted">
+          一覧はサービスアカウント(<span class="mono">{{ serviceAccountEmail ?? '鍵未設定' }}</span>)に共有されている
+          スプレッドシートです。共有されていないシートはこのアプリで読み取れないため、候補にも出ません
+        </p>
+        <div v-if="driveFiles.length" class="files">
+          <button
+            v-for="f in driveFiles"
+            :key="f.id"
+            class="file"
+            :class="{ active: f.id === resolvedSpreadsheetId }"
+            type="button"
+            @click="pickFile(f)"
+          >
+            <span class="fname">{{ f.name }}</span>
+            <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>
+            <span class="mono muted">{{ f.id }}</span>
+          </button>
+        </div>
+        <p v-if="driveNote" class="muted">{{ driveNote }}</p>
+        <p v-if="pickedFile" class="muted">
+          選択中: {{ pickedFile.name }}<span v-if="pickedFile.webViewLink"> /
+            <a :href="pickedFile.webViewLink" target="_blank" rel="noopener">シートを開く</a></span>
+        </p>
+      </div>
+
       <p v-if="parsedFromLink" class="muted">
         リンクから ID を取り出しました: <span class="mono">{{ resolvedSpreadsheetId }}</span>
       </p>
       <p v-else-if="spreadsheetId.trim() && !resolvedSpreadsheetId" class="muted">
-        ID を読み出せません。シートのリンク(共有ダイアログでコピーできる URL)を貼るか、ID 部分を入力してください
+        ID を読み出せません。上の「ファイルを探す」で選ぶか、シートのリンク(共有ダイアログでコピーできる URL)を貼るか、ID 部分を入力してください
       </p>
       <p class="muted">
         リンクの <span class="mono">#gid=…</span> はタブの内部 ID で、ワークシート名にはなりません
@@ -446,6 +580,23 @@ const workingSourceId = computed(() => activeSourceId.value)
 
       <label class="label" for="worksheet">ワークシート名(空 = 最初のシート)</label>
       <input id="worksheet" class="field" v-model="worksheet" placeholder="フォームの回答 1" />
+      <div class="actions">
+        <button class="btn secondary" type="button" :disabled="loadingSheetNames || !resolvedSpreadsheetId" @click="loadSheetNames(resolvedSpreadsheetId)">
+          {{ loadingSheetNames ? '読み込み中…' : 'ワークシートのタブを見る' }}
+        </button>
+      </div>
+      <div v-if="sheetNames.length" class="chips">
+        <button
+          v-for="t in sheetNames"
+          :key="t"
+          class="chip"
+          :class="{ active: t === worksheet }"
+          type="button"
+          @click="worksheet = t"
+        >{{ t }}</button>
+      </div>
+      <p v-if="sheetNamesNote" class="muted">{{ sheetNamesNote }}</p>
+      <p v-else-if="sheetNames.length" class="muted">このシートのワークシート(選ぶと上の欄に写ります。空のままなら最初のシート)</p>
 
       <label class="label" for="codeColumn">code カラム(QR 照会キー)</label>
       <input id="codeColumn" class="field" v-model="codeColumn" placeholder="ID" />
@@ -595,6 +746,59 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .chip.danger {
   color: var(--danger, #f87171);
+}
+
+/* ファイルブラウザ(Drive のシート一覧) */
+.browser {
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 10px;
+  margin-top: 8px;
+  background: #0f172a;
+}
+
+.browser-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.grow {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.file {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: #0f172a;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.file.active {
+  border-color: var(--accent, #38bdf8);
+  background: #1e293b;
+}
+
+.fname {
+  font-weight: 600;
 }
 
 .actions {

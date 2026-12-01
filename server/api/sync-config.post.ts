@@ -23,10 +23,13 @@ export default defineEventHandler(async (event): Promise<SourceConfigResponse> =
   }
 
   const saved = await saveSources(event, sources, user.email ?? null)
+  const key = await readServiceAccountKey()
 
   return {
     sources: saved.sources as SyncSource[],
-    serviceAccountConfigured: (await readServiceAccountKey()) !== null,
+    serviceAccountConfigured: key !== null,
+    // 共有先のアドレス(ファイル一覧が空のとき「このアドレスに共有してください」を出せる)
+    serviceAccountEmail: key?.client_email ?? null,
     updatedBy: user.email ?? null,
     updatedAt: saved.updatedAt,
     rowMissing: false,

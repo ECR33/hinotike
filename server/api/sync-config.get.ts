@@ -11,9 +11,12 @@ export default defineEventHandler(async (event): Promise<SourceConfigResponse> =
   await requireRegisteredUser(event)
 
   const loaded = await loadSources(event)
+  const key = await readServiceAccountKey()
   return {
     sources: loaded.sources,
-    serviceAccountConfigured: (await readServiceAccountKey()) !== null,
+    serviceAccountConfigured: key !== null,
+    // 共有先のアドレス(ファイル一覧が空のとき「このアドレスに共有してください」を出せる)
+    serviceAccountEmail: key?.client_email ?? null,
     updatedBy: loaded.updatedBy,
     updatedAt: loaded.updatedAt,
     rowMissing: loaded.rowMissing,

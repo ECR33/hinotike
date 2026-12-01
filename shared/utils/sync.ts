@@ -117,6 +117,35 @@ export function spreadsheetIdWasParsedFromLink(raw: unknown): boolean {
   return !SPREADSHEET_ID_RE.test(s) && spreadsheetIdFrom(s) !== ''
 }
 
+/** Drive のファイル検索に渡せる語の上限(入力の暴走と q 文字列の膨張を防ぐ)。 */
+export const DRIVE_SEARCH_MAX_LENGTH = 60
+
+/** スプレッドシートの Drive の mimeType(ファイル一覧の絞り込みの根)。 */
+export const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet'
+
+/**
+ * Drive の `q` に載せる検索語を正規化する。
+ * Drive のクエリ文法は `'…'` のリテラルなので、クォート・バックスラッシュ・制御文字を
+ * そのまま渡すとクエリの閉じ位置が崩れる(別の絞り込みが効く/構文エラー)。ここはそれらを
+ * 空白に直して複数空白を1つにまとめ、上限で切る(日本語の部分一致検索としてそのまま使える形を残す)。
+ */
+export function sanitizeDriveSearch(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  return raw.replace(/["'\\\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, DRIVE_SEARCH_MAX_LENGTH)
+}
+
+/**
+ * サービスアカウントが読めるスプレッドシートの一覧の Drive クエリ(ファイルブラウザの一覧の根)。
+ * 検索語が空は「スプレッドシートすべて」(並び順は呼び出し側が orderBy で足す)。
+ * Drive は**サービスアカウントに共有されたファイルしか返さない** = この一覧は
+ * 「このアプリが読み書きできるシート」の一覧そのものになる(読めないシートは候補に出ない)。
+ */
+export function driveSheetQuery(raw: unknown): string {
+  const term = sanitizeDriveSearch(raw)
+  const base = `mimeType = '${SPREADSHEET_MIME}'`
+  return term ? `${base} and name contains '${term}'` : base
+}
+
 /** データセットの表示名(チップと UNIQUE キー用)。 */
 export const SOURCE_NAME_MAX_LENGTH = 40
 
@@ -408,10 +437,44 @@ export interface SourceConfigResponse {
   sources: SyncSource[]
   /** サービスアカウント鍵がサーバー側に設定されているか(未設定なら取り込み・書き込み不可) */
   serviceAccountConfigured: boolean
+  /** サービスアカウントのアドレス(シートを共有する先のアドレス。ファイル一覧が空のときの案内用) */
+  serviceAccountEmail: string | null
   updatedBy: string | null
   updatedAt: string | null
   /** DB のソース行が 0(0007 未適用 or 初回)。UI は既定値をそのまま表示する */
   rowMissing: boolean
+}
+
+/** ファイルブラウザの1候補(Drive のスプレッドシート)。 */
+export interface DriveFileEntry {
+  /** スプレッドシート ID(そのまま `spreadsheetId` に写せる) */
+  id: string
+  /** Drive 上のファイル名(表示名の初期値に使う) */
+  name: string
+  /** 最終更新(ISO)。画面は JST に直して出す */
+  modifiedTime: string | null
+  /** ブラウザで開くリンク(選んだシートを確認する用) */
+  webViewLink: string | null
+}
+
+/** /api/drive-files の応答(サービスアカウントに共有されたシートの一覧。失敗は ok:false で API は落ちない)。 */
+export interface DriveFileListResponse {
+  ok: boolean
+  error: string | null
+  /** 実際に使った検索語(正規化後。空 = 共有されている全一覧) */
+  search: string
+  files: DriveFileEntry[]
+  /** Drive 側に次のページがある(画面は上位 N件だけ受け取る = 絞り込みの案内用) */
+  truncated: boolean
+}
+
+/** /api/sheet-names の応答(選んだシートのワークシート名の一覧。失敗は ok:false)。 */
+export interface SheetNamesResponse {
+  spreadsheetId: string
+  ok: boolean
+  error: string | null
+  /** ワークシート名(シート順。最初の項目が既定の対象シート) */
+  titles: string[]
 }
 
 /** /api/source-preview の応答(取り込み前にシート実測を見せる。書き込まない。読み取り失敗は ok:false)。 */
