@@ -228,7 +228,16 @@ async function runPreview() {
 
 
 // ── スマホへの取り込み(端末内のミラー)──────────────────
-const { meta: offlineMeta, localWork, uidMismatch, queueCount: offlineQueueCount, refreshQueueCount } = useOfflineState()
+const {
+  meta: offlineMeta,
+  metas: offlineMetas,
+  activeSourceId,
+  localWork,
+  uidMismatch,
+  queueCount: offlineQueueCount,
+  refreshQueueCount,
+  refreshMeta,
+} = useOfflineState()
 
 /**
  * ミラーのメタに写す **uid**(取り込んだ利用者)。auth-state が未解決なら `/api/me` で引く
@@ -248,7 +257,8 @@ async function currentUid(): Promise<string | null> {
 
 /**
  * 選択中のデータセットを**この端末に取り込む**(GET /api/import の分页を最後まで読む)。
- * 取り込みはミラーをそのデータセットで置き換える(= 「今どちらのデータで作業するか」の切替)。
+ * 取り込みは**そのデータセットのコピーだけ**を置き換える(他のデータセットのローカルコピーは温存)し、
+ * 取り込んだデータセットを「作業中のデータセット」に選ぶ。
  * SW の precache 用に作業ページの HTML もためる(dev では SW が無いので素通し)。
  */
 async function importToPhone() {
@@ -301,13 +311,15 @@ async function importToPhone() {
     }
     await offlineSaveSnapshot(meta, rows)
     writeOfflineMetaToStorage(meta)
-    offlineMeta.value = meta
+    activeSourceId.value = sourceId
+    writeActiveSourceToStorage(sourceId)
+    await refreshMeta()
     await refreshQueueCount()
     // オフライン起動用のページキャッシュをためる(SW が NetworkFirst で缓存)
     await fetch('/scan').catch(() => {})
     await fetch('/items').catch(() => {})
     await fetch('/').catch(() => {})
-    importNote.value = `取り込み完了: "${target.name}" ${rows.length}件${capped ? `(端末の上限 ${OFFLINE_ITEM_MAX}件で打ち切り)` : ''}。以後の照会・一覧・記録はこの端末内のデータに対して走ります(任意のタイミングでシートへ書き戻します)。`
+    importNote.value = `取り込み完了: "${target.name}" ${rows.length}件${capped ? `(端末の上限 ${OFFLINE_ITEM_MAX}件で打ち切り)` : ''}。作業中のデータセットを "${target.name}" に切り替えました(他のデータセットのローカルコピーは残っています)。以後の照会・一覧・記録はこの端末内のデータに対して走ります(任意のタイミングでシートへ書き戻します)。`
   } catch (e) {
     errorMessage.value = describeError(e)
   } finally {
@@ -316,16 +328,37 @@ async function importToPhone() {
   }
 }
 
-/** ミラー(この端末の取り込みデータ)を完全削除。ためた記録は捨てずに氏名だけ除去する(確定できる)。 */
+/** 端末の全データ(全ローカルコピー)を完全削除。ためた記録は捨てずに氏名だけ除去する(確定できる)。 */
 async function deleteMirror() {
   try {
     const { strippedNames, queueKept } = await purgeDeviceData()
-    offlineMeta.value = null
+    await refreshMeta()
     offlineQueueCount.value = queueKept
     importNote.value =
       `端末の取り込みデータとページキャッシュを削除しました${
         strippedNames > 0 ? ` / 記録の待機 ${strippedNames}件の氏名を除去しました` : ''
       }${queueKept > 0 ? ` / 待機 ${queueKept}件は code として残ります(「スキャン」で確定できます)` : ''}`
+  } catch (e) {
+    errorMessage.value = describeError(e)
+  }
+}
+
+/** ローカルコピーを切り替えて作業する(シートは読み直さない。/scan・/items・/result が同じ選択に従う)。 */
+function switchCopy(copy: OfflineMeta): void {
+  writeActiveSourceToStorage(copy.sourceId)
+  activeSourceId.value = copy.sourceId
+  importNote.value = `作業中のデータセットを "${copy.sourceName}" に切り替えました(ローカルコピーを使うためシートは読み直しません)`
+}
+
+/** そのデータセットのローカルコピーだけを捨てる(他データセットのコピーは温存。ためた記録は氏名だけ除去して残す)。 */
+async function deleteCopy(copy: OfflineMeta): Promise<void> {
+  try {
+    const { purgedRows, strippedNames } = await offlinePurgeSource(copy.sourceId)
+    await refreshMeta()
+    await refreshQueueCount()
+    importNote.value = `"${copy.sourceName}" の端末コピーを削除しました(${purgedRows}行)${
+      strippedNames > 0 ? ` / このデータセットの記録待機 ${strippedNames}件の氏名を除去しました` : ''
+    }`
   } catch (e) {
     errorMessage.value = describeError(e)
   }
@@ -337,12 +370,18 @@ function sampleEntries(row: { payload: Record<string, string> }): string {
 
 const serviceAccountConfigured = computed(() => configState.value?.serviceAccountConfigured ?? false)
 const rowMissing = computed(() => configState.value?.rowMissing ?? false)
+/** 端末のローカルコピーの表示(複数保持。作業中のコピーを先頭に書く)。 */
 const mirrorLabel = computed(() => {
-  const m = offlineMeta.value
-  if (!m) return '端末に取り込みデータはありません'
-  if (uidMismatch.value) return `"${m.sourceName}" ${m.itemCount}件・別利用者が取り込んだデータ(この画面では使いません)`
-  return `"${m.sourceName}" ${m.itemCount}件・取り込み ${formatJst(m.snapshotAt)}${m.capped ? '(上限で打ち切り)' : ''}${localWork.value ? '・ローカル作業 ON' : '・ローカル作業 OFF'}`
+  const copies = offlineMetas.value
+  if (copies.length === 0) return '端末に取り込みデータはありません'
+  const parts = copies.map((m) => `"${m.sourceName}" ${m.itemCount}件・取り込み ${formatJst(m.snapshotAt)}${m.capped ? '(上限で打ち切り)' : ''}${m.enabled ? '' : '(解除中)'}`)
+  const active = offlineMeta.value
+  if (!active) return `ローカルコピー ${copies.length}データセット: ${parts.join(' / ')}(作業中のデータセットは未取り込み)`
+  if (uidMismatch.value) return `ローカルコピー ${copies.length}データセット: ${parts.join(' / ')} / 作業中 "${active.sourceName}" は別利用者が取り込んだデータ(この画面では使いません)`
+  return `ローカルコピー ${copies.length}データセット: ${parts.join(' / ')} / 作業中 "${active.sourceName}"${localWork.value ? '・ローカル作業 ON' : '・ローカル作業 OFF'}`
 })
+/** 作業中のデータセットの id(chip の「作業中」表示用)。 */
+const workingSourceId = computed(() => activeSourceId.value)
 </script>
 
 
@@ -451,18 +490,37 @@ const mirrorLabel = computed(() => {
     <div class="card">
       <h2>この端末のデータ</h2>
       <p class="muted">{{ mirrorLabel }}</p>
+      <!-- ローカルコピー(複数保持)。切り替えはシートを読み直さず、削除はこのコピーだけ捨てる -->
+      <div v-if="offlineMetas.length" class="chips">
+        <button
+          v-for="copy in offlineMetas"
+          :key="copy.sourceId"
+          class="chip"
+          :class="{ active: copy.sourceId === workingSourceId }"
+          type="button"
+          @click="switchCopy(copy)"
+        >切り替えて作業: {{ copy.sourceName }}<span class="muted"> {{ copy.itemCount }}件</span><span v-if="!copy.enabled" class="muted">(解除中)</span></button>
+        <button
+          v-for="copy in offlineMetas"
+          :key="`rm-${copy.sourceId}`"
+          class="chip secondary danger"
+          type="button"
+          @click="deleteCopy(copy)"
+        >このコピーを削除: {{ copy.sourceName }}</button>
+      </div>
       <p class="muted">
         取り込み済みのデータセットに対して、照会・一覧・スキャン記録が走ります(通信があるときもローカル優先)。
+        複数のデータセットをこの端末に同時に保持でき、切り替えは取り込み直しなしでローカルコピーを引き当てます。
         記録の待機 {{ offlineQueueCount }}件は「スキャン」画面で任意のタイミングにシートへ書き戻します。
       </p>
       <p v-if="uidMismatch" class="error">
-        この端末のデータは別の利用者が取り込んだものです(氏名・備考を含むためこの画面では使いません)。
+        作業中のデータは別の利用者が取り込んだものです(氏名・備考を含むためこの画面では使いません)。
         下の「端末のデータを完全に削除」で捨てられます。
       </p>
       <div class="actions">
         <NuxtLink class="btn secondary" to="/scan">スキャン(作業)</NuxtLink>
         <NuxtLink class="btn secondary" to="/items">一覧</NuxtLink>
-        <!-- ミラー + localStorage + ページキャッシュをまとめて捨てる(記録の待機は氏名だけ除去して残す) -->
+        <!-- 全ミラー + localStorage + ページキャッシュをまとめて捨てる(記録の待機は氏名だけ除去して残す) -->
         <button class="btn secondary danger" type="button" @click="deleteMirror">端末のデータを完全に削除</button>
       </div>
     </div>
@@ -533,6 +591,10 @@ const mirrorLabel = computed(() => {
 .chip.active {
   border-color: var(--accent, #38bdf8);
   background: #1e293b;
+}
+
+.chip.danger {
+  color: var(--danger, #f87171);
 }
 
 .actions {

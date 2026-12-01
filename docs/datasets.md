@@ -4,7 +4,7 @@
 目的: 「1つの Spreadsheet を Supabase に取り込み、必要な部分を Spreadsheet へ書き戻す」を
 **「複数の Spreadsheet を定義として DB に持ち、作業前に選んで端末(IndexedDB)へ取り込み、
 任意のタイミングでシートへ書き戻す」**に変える。
-状態: **実装済み(2026-11-22)**。マイグレーション 0007(定義) + 0008(記録モードの紐づけ) + 0009(レガシーの drop)。2026-11-26 に server のシート照会 endpoint を撤去し、一覧・照会・項目キー・スキャンの照合は**端末の IndexedDB のミラー**で行う(通信経由の照会が無い)。
+状態: **実装済み(2026-11-22)**。マイグレーション 0007(定義) + 0008(記録モードの紐づけ) + 0009(レガシーの drop)。2026-11-26 に server のシート照会 endpoint を撤去し、一覧・照会・項目キー・スキャンの照合は**端末の IndexedDB のミラー**で行う(通信経由の照会が無い)。2026-12-01 に端末ミラーを**複数データセットのローカルコピー**化(取り込みはそのコピーだけ置き換え、切り替えはシートを読み直さない。DB version 2)。
 README の方針(シートが正・RLS は登録ユーザ・Supabase Secret key 不使用・サービスアカウントは Worker の secret)はそのまま踏襲している。
 
 ---
@@ -19,6 +19,7 @@ README の方針(シートが正・RLS は登録ユーザ・Supabase Secret key 
 | 記録・備考の書き込みは シート → データ本体 payload の2段 | **シートのみ**へ書く(旧の2段目の整合は廃止=ズレる窗口が無い。応答の `dbUpdated` も廃止) |
 | オフラインモードは「1つのスナップショット」(code キー) | 「作業中のデータセット」(key = `sourceId|code`)。複数データを同じストアに住ませる |
 | 記録モードはシートを unknown で書く | モードは `scan_modes.source_id` で**1データセットに紐づく**(`scan_events.source_id` も denormalize で残す) |
+| ミラーは1データセットだけ(取り込み時に items 全消し。切り替えは再取り込みが必要) | **複数データセットのローカルコピーを同時に持つ**(2026-12-01、DB version 2)。取り込みはそのコピーだけ置き換える(他温存)、切り替えは `pickActiveMeta` でコピーを引き当てるだけ(**シートを読み直さない**) |
 
 撤去した API: `POST /api/sync-commit`、`POST /api/sync-preview`(→ `POST /api/source-preview` に置換)、server 側のシート照会 endpoint(一覧・年組の選択肢・項目キーの発見・code の照会)とスキャンの照合 endpoint(→ 端末ミラーの `offlineItemsQuery` / `offlineFacets` / `datasetKeys` / `offlineGetItem` / `offlineScanCheckResponse` が担う)。
 撤去したスクリプト: `scripts/sync-sheets.ts`(→ `scripts/import-sheets.ts`。CLI は取り込み**せず**シートを dump するだけ)。
@@ -72,31 +73,38 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 
 ## 4. 端末側(IndexedDB / localStorage)
 
-- DB `hinotike-offline`(version 1)、stores: `snapshot`(メタ1行) / `items`(**key = `sourceId|code`**) / `queue`。
-  別のシートの同じ code が別人を指す可能性があるので code 単独の key は使えない。旧 key(code 単独)の行は取り込み時の clear で消える。
+- DB `hinotike-offline`(**version 2**)、stores: `snapshot`(**key = `meta:<sourceId>`、1データセット1メタ**) / `items`(**key = `sourceId|code`**) / `queue`。
+  別のシートの同じ code が別人を指す可能性があるので code 単独の key は使えない。
+  version 1 の単1メタ(key `'meta'`)はマイグレーションで `meta:<sourceId>` へ移す(`app/utils/offlineStore.ts` の `openOfflineDb`)。
+- **複数データセットのローカルコピーを同時に持つ**(2026-12-01)。取り込みは**そのデータセットのコピーだけ**を
+  置き換える(items は `sourceId|` の key range を削除して書き直し、他データセットの行・メタは温存)。
+  「今作業しているデータセット」は localStorage(`hinotike-active-source`)の id が決める —
+  **切り替えはその id を書き換えてローカルコピーを引き当てるだけ**(`pickActiveMeta`)で、spreadsheet を読み直さない。
+  切り替え後の照会・一覧・記録・備考編集は従来と同じ経路で走る(モードは `modesForSource` でソースに追随)。
 - `OfflineMeta`: `{ enabled, sourceId, uid, sourceName, source(定義のスナップショット), snapshotAt, itemCount, config(ScanConfigResponse), capped }`。
-  localStorage(`hinotike-offline-meta`)には有効フラグ+メタを置く。SSR は storage を読めないので初回描画は「無効」、`useOfflineState` が onMounted で復元する。
-  **旧形のメタ(sourceId / uid 無し)は `parseOfflineMeta` が null にする** = 無効扱いで再取り込みを促す(移行の安全弁)。
+  localStorage(`hinotike-offline-meta`)には**メタの JSON 配列**(全ローカルコピー)を置く。SSR は storage を読めないので初回描画は「無効」、`useOfflineState` が onMounted で復元する(`metas` + `activeSourceId` → `meta = pickActiveMeta`)。
+  **旧形のメタ(sourceId / uid 無し)は `parseOfflineMeta` / `parseOfflineMetaList` が捨てる** = 無効扱いで再取り込みを促す(移行の安全弁。旧形の「単1メタオブジェクト」の localStorage 値は1件のリストとして読む)。
 - **uid 紐づけ(端末での漏洩防止)**: 取り込み時の `auth.uid()` を `OfflineMeta.uid` に写す(`server/api/me.get.ts` が返す `uid` を `/scan`・`/sync` の取り込みで読む。解決できないときは取り込みしない)。
   ローカル作業の条件は `shared/utils/offline.ts` の `mirrorBelongsToUser(meta, authState.uid)` / `localWorkAllowed(meta, uid)`(どちらの uid が欠けていても false)。
   不一致(別利用者が取り込んだミラー)は `/scan`・`/items`・`/result`・`/scan-settings` でローカルミラーを使わない(**通信の照会経路は無い**ので、照会・一覧・スキャンは走らず、画面に「別の利用者が取り込んだデータ」の注記と再取り込み/削除の案内を出す)。
   ミラーは**平文**なので OS のディスク暗号化・端末のロックに依存する(アプリ側の暗号化はしていない)。
 - 「作業中のデータセット」の選択は localStorage(`hinotike-active-source`)にも残す。`/scan` の `selectSource()` は
-  ミラーがあれば設定を引き直し、無ければ `/api/scan-config?sourceId=` を読む(取り込みは別ボタン)。モード選択はソースで絞る(`modesForSource`)。
-- 待機キューの entry は `sourceId` を持つ(復旧時にモードが消えていても正しいシートへ書くための保険)。
+  そのデータセットのローカルコピー(この利用者の有効なコピー)があれば設定を引き直し(**読み直しなし**)、無ければ `/api/scan-config?sourceId=` を読む(取り込みは別ボタン)。モード選択はソースで絞る(`modesForSource`)。
+- 待機キューの entry は `sourceId` を持つ(復旧時にモードが消えていても正しいシートへ書くための保険。複数データセットのため entry 単位でソースを持つ)。
 - 取り込みの上限 `OFFLINE_ITEM_MAX`(20000件。超えたら打ち切って注記)。シート側の上限は `MAX_IMPORT_ROWS`(5000行)。
 - 記録の確定や備考の保存後は `offlineMergePayload` / `offlineSetPayloadKey` でミラーに写す(シートが正なので、端末の値は「次の取り込みまで」の近似)。uid 不一致のミラーには書かない。
-- **端末データの削除**(`app/utils/offlineStore.ts` の `purgeDeviceData()`): items+snapshot を clear、localStorage のメタと `hinotike-active-source` を削除、
+- **端末データの削除**(`app/utils/offlineStore.ts` の `purgeDeviceData()`): items+snapshot(全コピー)を clear、localStorage のメタリストと `hinotike-active-source` を削除、
   SW のページキャッシュ(`OFFLINE_PAGE_CACHE_NAME` の `caches.delete`)を削除、ためた記録は `offlineStripQueueNames()` で **氏名だけ null に書き換える**(確定の入力 `modeId/code/at/overwrite` は残す)。
   「端末のデータを完全に削除」ボタン(/scan・/sync)とログアウト(`useLogout`)が呼ぶ。ためた記録を捨てるときは `offlineClearQueue()`(画面の2段階確認)。
+- **1データセットのコピーだけ捨てる**(`offlinePurgeSource(sourceId)`): その source の items 行・`meta:<id>`・localStorage のそのメタを消し、その source のキュー entry は氏名だけ除去。他コピーは温存。中央消去指示(0011)の apply(`useDevicePurge`)は**全メタ**を epoch と比較して指示のあるコピーを捨てる。
 
 ## 5. ローカル作業(旧「オフラインモード」)
 
 取り込み済みなら**通信があってもなくても**照会・一覧・記録は端末内のミラーに対して走る
-(`offlineActive()` = メタが有効 **かつ** メタの uid が現在の利用者の uid と一致 **かつ** メタの sourceId が作業中のデータセット)。通信が無い場所での
+(`offlineActive()` = 作業中のコピーが有効 **かつ** コピーの uid が現在の利用者の uid と一致)。通信が無い場所での
 地下運用は同じ仕組みでそのまま使える。記録は `queue` に積むだけ(通信しない)。任意のタイミングで
-「ためた記録を確定」が `/api/scan-offline-flush` を送る。解除はフラグ false(ミラーとキューは残るが、そのデータセットのスキャン・照会・一覧は走らない = 取り込みし直すか別のデータセットを選ぶ)、
-「端末のデータを完全に削除」はミラー+localStorage+ページキャッシュを消す(ためた記録は氏名だけ除去して残る = 確定できる)。
+「ためた記録を確定」が `/api/scan-offline-flush` を送る。解除はフラグ false(**そのコピーだけ**ミラーとキューは残るが、そのデータセットのスキャン・照会・一覧は走らない = 取り込み直すか別のデータセットを切り替えて選ぶ)、
+「端末のデータを完全に削除」は全コピー+localStorage+ページキャッシュを消す(ためた記録は氏名だけ除去して残る = 確定できる)。
 
 ## 6. メリット / デメリット(この設計のトレードオフ)
 
@@ -109,7 +117,7 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 
 **デメリット / 注意**
 - 端末のミラーは**取り込み時の値**なので、シート側が他で変わるとその値は古くなる(画面に注記を出す。確定時はサーバーがシートを読み直すので書き込みは正しい)。
-- 取り込みはシートを全行読む(1シートあたり最大 `MAX_IMPORT_ROWS`=5000行)。複数シートを次々取り込むと端末のストレージと通信量が増える(ストアは clear してから書くので1データセットぶんが上限)。
+- 取り込みはシートを全行読む(1シートあたり最大 `MAX_IMPORT_ROWS`=5000行)。複数シートを次々取り込むと端末のストレージと通信量が増える(取り込みはそのデータセットの行範囲だけを消して書く。**ストレージの上限は取り込んだデータセットの合計ぶん** — 不要なコピーは /sync の「このコピーを削除」で捨てる)。
 - シート読み取りは取り込みとプレビュー(と書き戻し時の行索引)だけserver が打つ。一覧・年組の選択肢・項目キー・スキャン照合は端末ミラーなので通信しない。取り込みは最大 `MAX_IMPORT_ROWS`(5000行)を一度読む(小規模運用では問題なし。大規模なら分页と TTL・preload を調整する)。
 - 記録モードはシート固有の列名を持つので**モードはデータセットごとに作る**(同じ「チェックイン」を2シートに作りたいときは2行)。
 - 端末データは端末ごとに個別 → 端末を乗り替えると取り込み直後に待機キューが消える(端末の内側)。復旧確定は同じ端末で行う。

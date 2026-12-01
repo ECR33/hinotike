@@ -15,7 +15,9 @@
 //
 // データセット(doc/docs/datasets.md): 作業前に「どの Spreadsheet のデータで作業するか」を決める。
 // - /sync に複数の定義(public.sync_sources)を保持する。この画面の「データの取り込み」で
-//   選んだ1データを端末(IndexedDB)に置き、以後の照会・一覧・記録は端末内のミラーに対して走る。
+//   選んだデータセットのシートを端末(IndexedDB)に置き、以後の照会・一覧・記録は端末内のミラーに対して走る。
+// - **複数データセットのローカルコピーを同時に持つ**(2026-12-01)。取り込みは「そのデータセットのコピーだけ」を
+//   置き換えるので、切り替え(chips / selectSource)は端末内のコピーを引き当てるだけ — シートは読み直さない。
 // - **スキャンの照合は端末ミラーのみ**(通信経由の照合 API は無くなった)。未取り込み(別利用者が
 //   取り込んだミラーを含む)では「このデータセットをこの端末に取り込んでください」の案内を出す。
 // - 記録の確定はサーバーが**その時点のシート値**を読んでから書く(他の端末の書き込みを吸収する)。
@@ -80,6 +82,8 @@ if (configState.value === null) {
 // localWork は「有効フラグ + uid 一致」(この端末のデータを**取り込んだ利用者**だけ使える)。
 const {
   meta: offlineMeta,
+  metas: offlineMetas,
+  localCopies,
   queueCount: offlineQueueCount,
   localWork,
   uidMismatch,
@@ -91,10 +95,11 @@ const authState = useState<MeState | null>('auth-state', () => null)
 
 /**
  * **作業中のデータセット**(どの Spreadsheet のデータで作業するか)。
- * - 取り込み済みならその id(meta.sourceId)。未取り込みは有効な最初のソース(onMounted で選ぶ)。
+ * - 取り込み済みのデータセットは**この端末にローカルコピーがある**(複数同時に保持できる)。
  * - モード選択・記録の書き込み先・ローカル照合はすべてこの id に追随する。
- * - 切替は selectSource(id): そのデータが端末にあればミラーの設定を引き直し、無ければサーバーから
- *   設定(モード一覧 + シートヘッダー)を引き直す。スキャンは取り込み済みのデータセットでしか走らない
+ * - 切替は selectSource(id): そのデータセットのローカルコピーがあれば**読み直さずに**設定を引き当てる
+ *   (取り込みは別ボタン = そのデータセットのコピーだけを置き換える)。コピーが無いデータセットでは
+ *   サーバーから設定(モード一覧 + シートヘッダー)を引き直す。スキャンは取り込み済みのデータセットでしか走らない
  *   (照合は端末ミラーのみなので、取り込みボタンで端末に置いてからスキャンする)。
  */
 const activeSourceId = useState<number | null>('scan-source-id', () => null)
@@ -107,6 +112,16 @@ const activeSource = computed<SyncSource | null>(
 const workingLocally = computed(
   () => localWork.value && offlineMeta.value?.sourceId === activeSourceId.value,
 )
+
+/** そのデータセットのローカルコピーのメタ(この端末に取り込み済みか)。 */
+function localCopyFor(sourceId: number): OfflineMeta | undefined {
+  return offlineMetas.value.find((m) => m.sourceId === sourceId)
+}
+/** ローカルコピーが**この利用者**の有効なコピーか(chip の ✓端末・ローカル照合の根)。 */
+function copyUsable(sourceId: number): boolean {
+  const copy = localCopyFor(sourceId)
+  return copy !== undefined && copy.enabled && mirrorBelongsToUser(copy, authState.value?.uid)
+}
 
 // 選択したモード(null = 照会。スキャン→結果→スキャンの往復でも選択を維持する)。
 const selectedModeId = useState<number | null>('scan-mode-id', () => null)
@@ -222,8 +237,9 @@ async function refreshConfigForSource(sourceId: number): Promise<void> {
 }
 
 /**
- * 作業するデータセットを選ぶ。取り込み済みのソースならミラーの設定を引き直し、
- * 未取り込みのソースはサーバーから設定(モード一覧 + シートヘッダー)を読む(取り込みは別ボタン)。
+ * 作業するデータセットを選ぶ(切り替え)。そのデータセットのローカルコピーがこの利用者の有効なコピーなら
+ * **シートを読み直さず**ミラーの設定(config スナップショット)を引き当てる。コピーが無い(または解除中・
+ * 別利用者の取り込み)ソースはサーバーから設定(モード一覧 + シートヘッダー)を読む(取り込みは別ボタン)。
  * モードはソースに紐づくので選択はリセットする(別シートのモード id を引き継がない)。
  */
 async function selectSource(source: SyncSource | null): Promise<void> {
@@ -234,15 +250,25 @@ async function selectSource(source: SyncSource | null): Promise<void> {
   pending.value = null
   flushNote.value = null
   session.value = []
-  if (localWork.value && offlineMeta.value?.sourceId === source.id) {
-    configState.value = offlineMeta.value.config
+  const copy = localCopyFor(source.id)
+  if (copy && copyUsable(source.id)) {
+    configState.value = copy.config
   } else {
     await refreshConfigForSource(source.id)
   }
   remountScanner()
   offlineNote.value = `作業中のデータセット: "${source.name}"${
-    workingLocally.value ? '(この端末に取り込み済み)' : '(未取り込み — スキャンするにはこの端末への取り込みが必要です)'
+    copyUsable(source.id)
+      ? '(この端末のローカルコピーで作業します — シートは読み直しません)'
+      : copy
+        ? '(コピーがありますが使えません(解除中または別利用者の取り込み)。取り込みで更新できます)'
+        : '(未取り込み — スキャンするにはこの端末への取り込みが必要です)'
   }。記録は "${source.name}" のシートへ書き込まれます。`
+}
+
+/** ローカルコピーを切り替えて作業する(取り込み直しなし。定義が消えたコピーは meta の定義スナップショットで選ぶ)。 */
+function switchCopy(copy: OfflineMeta): void {
+  void selectSource(sources.value.find((s) => s.id === copy.sourceId) ?? copy.source)
 }
 
 /**
@@ -503,9 +529,9 @@ async function currentUid(): Promise<string | null> {
 }
 
 /**
- * **データの取り込み**: 指定データセットのシートを `/api/import` の分页で読み、IndexedDB のミラーを
- * そのデータセットで置き換えて、localStorage のメタを ON にする(= 以後の照会・一覧・記録は端末内のデータに対して走る)。
- * ミラーは**1データセットだけ**(別のデータセットを取り込むと前の行は消える = 「今どちらの作業か」は1つ)。
+ * **データの取り込み**: 指定データセットのシートを `/api/import` の分页で読み、IndexedDB の
+ * **そのデータセットのコピーだけ**を置き換えて(他のデータセットのローカルコピーは温存)、
+ * メタを localStorage のリストに upsert し、そのデータセットを作業中に選ぶ(= 以後の照会・一覧・記録は端末内のデータに対して走る)。
  * SW の NetworkFirst にもページ(/ と /scan・/items)の HTML をためる(通信が無い時の起動用)。
  */
 async function importDataset(source: SyncSource | null): Promise<void> {
@@ -566,9 +592,9 @@ async function importDataset(source: SyncSource | null): Promise<void> {
     }
     await offlineSaveSnapshot(meta, rows)
     writeOfflineMetaToStorage(meta)
-    offlineMeta.value = meta
     activeSourceId.value = sourceId
     selectedModeId.value = null
+    await refreshMeta()
     await refreshQueueCount()
     // ローカル作業起動用のページキャッシュをためる(SW が NetworkFirst で缓存。dev では SW が無いので素通し)
     await fetch('/scan').catch(() => {})
@@ -584,27 +610,27 @@ async function importDataset(source: SyncSource | null): Promise<void> {
 }
 
 /**
- * ローカル作業の解除: フラグだけ OFF(ミラーとためた記録は残る。再取り込みで更新できる)。
+ * ローカル作業の解除: **作業中のコピー**のフラグだけ OFF(そのデータセットのミラーとためた記録は残る。再取り込みで更新できる。他コピーは温存)。
  * 解除するとスキャンは照合できないので「このデータセットをこの端末に取り込んでください」の案内が出る
- * (通信経由の照合は無い。ためた記録の確定は解除してもできる = 「ためた記録を確定」)。
+ * (通信経由の照合は無い。ためた記録の確定は解除してもできる = 「ためた記録を確定」。別のローカルコピーへの切り替えもできる)。
  */
-function disableOffline() {
+async function disableOffline() {
   const m = offlineMeta.value
   if (!m) return
   const next: OfflineMeta = { ...m, enabled: false }
   writeOfflineMetaToStorage(next)
-  offlineMeta.value = next
+  await refreshMeta()
 }
 
 /**
- * **この端末のデータを完全に削除**: ミラー(items+meta)・localStorage のメタとデータセット選択・
- * SW のページキャッシュ(氏名・email が載った缓存 HTML)を捨てる。ためた記録は捨てず、
+ * **この端末のデータを完全に削除**: 全データセットのローカルコピー(items+メタ)・localStorage のメタリストと
+ * データセット選択・SW のページキャッシュ(氏名・email が載った缓存 HTML)を捨てる。ためた記録は捨てず、
  * **氏名だけ除去**して code / modeId / at を残す(通信が戻れば確定できる)。
  */
 async function deleteOfflineData() {
   try {
     const { strippedNames, queueKept } = await purgeDeviceData()
-    offlineMeta.value = null
+    await refreshMeta()
     offlineQueueCount.value = queueKept
     discardArmed.value = false
     offlineNote.value =
@@ -873,7 +899,8 @@ const activeMissingColumns = computed(() =>
     </div>
 
     <!-- データセット選択(どの Spreadsheet のデータで作業するか)。記録は選んだデータのシートへ書き込まれる。
-         取り込み済みのデータは端末内のミラーで照会・記録するので通信が要らない(chip に ✓端末 を出す) -->
+         取り込み済みのデータは端末内のローカルコピーで照会・記録するので通信が要らない(chip に ✓端末 を出す)。
+         ✓端末 のデータセットへの切り替えはシートを読み直さない(コピーを引き当てるだけ) -->
     <div class="mode-row chip-row" role="group" aria-label="作業するデータセット">
       <button
         v-for="source in enabledSources"
@@ -881,7 +908,7 @@ const activeMissingColumns = computed(() =>
         class="btn secondary"
         :class="{ active: source.id === activeSourceId }"
         @click="selectSource(source)"
-      >{{ source.name }}<span v-if="localWork && offlineMeta?.sourceId === source.id"> ✓端末</span></button>
+      >{{ source.name }}<span v-if="source.id !== null && copyUsable(source.id)"> ✓端末</span></button>
       <button class="btn secondary" :disabled="prepBusy || activeSource === null" @click="importDataset(activeSource)">
         {{ prepBusy ? `取り込み中… ${prepProgress}` : 'このデータを端末に取り込む' }}
       </button>
@@ -966,16 +993,29 @@ const activeMissingColumns = computed(() =>
          (データの取り込み/解除/削除・このモードの無効化/削除・新しい記録を作る・記録の設定) -->
     <details class="card admin-card offline-card">
       <summary class="offline-summary">
-        管理 — 端末内のデータ: {{ offlineMeta?.enabled ? (uidMismatch ? `別利用者のデータ(この画面では使用しません)` : `有効("${offlineMeta.sourceName}" 取り込み ${formatJst(offlineMeta.snapshotAt)}・${offlineMeta.itemCount}件${offlineMeta.capped ? `、上限 ${OFFLINE_ITEM_MAX}件で打ち切り` : ''})`) : '未取り込み(通信の良い場所で取り込む)' }}
+        管理 — 端末内のデータ: {{ offlineMeta?.enabled ? (uidMismatch ? `別利用者のデータ(この画面では使用しません)` : `作業中 "${offlineMeta.sourceName}"(取り込み ${formatJst(offlineMeta.snapshotAt)}・${offlineMeta.itemCount}件${offlineMeta.capped ? `、上限 ${OFFLINE_ITEM_MAX}件で打ち切り` : ''})`) : '作業中のデータセットは未取り込み(通信の良い場所で取り込む)' }}${offlineMetas.length > 0 ? ` / ローカルコピー ${offlineMetas.length}データセット` : ''}
       </summary>
 
       <h2>データの取り込み(この端末で作業する)</h2>
       <p v-if="offlineMeta?.enabled" class="offline-desc">
-        "{{ offlineMeta.sourceName }}" をこの端末に持っています。スキャン・照会・記録・items一覧は通信を使いません。記録は通信が戻ったら「ためた記録を確定」でそのシートへ書き込みます。
+        "{{ offlineMeta.sourceName }}" をこの端末に持っています。スキャン・照会・記録・items一覧は通信を使いません。記録は通信が戻ったら「ためた記録を確定」でそのシートへ書き込みます。取り込みは**このデータセットのコピーだけ**を更新します(他のデータセットのローカルコピーは残ります)。
       </p>
       <p v-else class="offline-desc">
         通信の良い場所で「このデータを端末に取り込む」を押すと、作業中のデータセットのシートをこの端末に保存します。**スキャンの照合はこの端末の取り込みデータで行うので、取り込むまではこのデータセットではスキャンできません**。取り込み済みなら地下などでもスキャン・照会・チェックインが使え、記録は通信が戻ったら「ためた記録を確定」でそのシートへ書き込みます。
       </p>
+      <!-- ローカルコピーの切り替え(複数データセットを端末に同時に保持。切り替えはコピーを引き当てるだけ = シート読み直しなし) -->
+      <template v-if="offlineMetas.length > 0">
+        <h2>ローカルコピーの切り替え(シートは読み直しません)</h2>
+        <div class="mode-row">
+          <button
+            v-for="copy in offlineMetas"
+            :key="copy.sourceId"
+            class="btn secondary"
+            :class="{ active: copy.sourceId === activeSourceId }"
+            @click="switchCopy(copy)"
+          >{{ copy.sourceName }}{{ copy.enabled ? '' : '(解除中)' }}<span class="session-at"> {{ copy.itemCount }}件</span></button>
+        </div>
+      </template>
       <div class="mode-row">
         <button class="btn" :disabled="prepBusy || activeSource === null" @click="importDataset(activeSource)">{{ prepBusy ? `取り込み中… ${prepProgress}` : 'このデータを端末に取り込む' }}</button>
         <button v-if="offlineMeta?.enabled" class="btn secondary" @click="disableOffline">ローカル作業を解除</button>

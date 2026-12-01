@@ -5,6 +5,9 @@
  * - **データ本体は端末内に置く**。作業前に「どのデータセット(spreadsheet)で作業するか」を決め、
  *   `GET /api/import` でそのシートを取り込み(IndexedDB の `items` ストア = 端末内の行。key=`sourceId|code`)する。
  *   データ本体を置く Supabase テーブルは無い(旧 `items` テーブルは 0009 で drop。シートが唯一の正)。
+ * - **複数データセットのローカルコピーを同時に持つ**(2026-12-01)。取り込みは「そのデータセットのコピーだけ」
+ *   を置き換える(他のデータセットの行・メタは温存)。切り替えは `pickActiveMeta`(作業中の id のコピーを
+ *   引き当てるだけ)で、**spreadsheet を読み直さない**。切り替え後の照会・一覧・記録は従来と同じ経路で走る。
  * - 「オフライン」という語は**ローカルデータで作業する**の意味として残す: 取り込み済みなら
  *   通信があってもなくても照会・一覧・チェックインは端末内のミラーに対して走る。
  * - 照会・一覧・項目キーの照合は**このファイルの1つの実装**が端末ミラーで効く(server に照会APIは無い)。
@@ -73,10 +76,16 @@ export function serializeActiveSource(sourceId: number): string {
  */
 export const OFFLINE_PAGE_CACHE_NAME = 'hinotike-pages'
 
-/** IndexedDB の DB 名 / stores(snapshot = メタ1行、items = code→行、queue = オフライン記録の待機)。 */
+/**
+ * IndexedDB の DB 名 / stores(snapshot = **1データセット1メタ**(key=`meta:<sourceId>`)、
+ * items = `sourceId|code`→行、queue = オフライン記録の待機)。
+ * version 2(2026-12-01): snapshot は単1メタ(key='meta')から複数メタへ。マイグレーションで
+ * 旧 'meta' 行をその sourceId のキーへ移す(items のキーは unchanged)。
+ */
 export const OFFLINE_DB_NAME = 'hinotike-offline'
-export const OFFLINE_DB_VERSION = 1
+export const OFFLINE_DB_VERSION = 2
 export const OFFLINE_SNAPSHOT_STORE = 'snapshot'
+/** 旧 version 1 の単1メタのキー(マイグレーションでの読み出しのみ。新しい書き込みは使わない)。 */
 export const OFFLINE_SNAPSHOT_KEY = 'meta'
 export const OFFLINE_ITEMS_STORE = 'items'
 export const OFFLINE_QUEUE_STORE = 'queue'
@@ -88,6 +97,14 @@ export const OFFLINE_QUEUE_STORE = 'queue'
  */
 export function datasetKey(sourceId: number, code: string): string {
   return `${sourceId}|${code}`
+}
+
+/**
+ * snapshot ストアのキー(1データセット1メタ)。複数ローカルコピーが snapshot ストアにも住む。
+ * 旧キー 'meta'(単1メタ)の行は version 2 のマイグレーションでこのキーへ移る。
+ */
+export function datasetMetaKey(sourceId: number): string {
+  return `meta:${sourceId}`
 }
 
 /** 取り込みのダウンロード上限(server の MAX_IMPORT_ROWS より大きく、端末 Quota 防止の打ち切り)。 */
@@ -182,15 +199,8 @@ export interface OfflineFlushResponse {
 
 // ── メタの localStorage 往復 ──────────────────────────────
 
-/** localStorage の JSON 文字列→ OfflineMeta。不正・破損は null(無効扱い)。 */
-export function parseOfflineMeta(raw: string | null | undefined): OfflineMeta | null {
-  if (!raw) return null
-  let obj: unknown
-  try {
-    obj = JSON.parse(raw)
-  } catch {
-    return null
-  }
+/** OfflineMeta のオブジェクト1件の検証(parseOfflineMeta / parseOfflineMetaList の共通根)。不正は null。 */
+function parseMetaObject(obj: unknown): OfflineMeta | null {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
   const o = obj as Record<string, unknown>
   if (typeof o.snapshotAt !== 'string' || !Number.isFinite(Date.parse(o.snapshotAt))) return null
@@ -229,6 +239,58 @@ export function parseOfflineMeta(raw: string | null | undefined): OfflineMeta | 
       ? o.purgeEpoch
       : 0,
   }
+}
+
+/** localStorage の JSON 文字列→ OfflineMeta。不正・破損は null(無効扱い)。 */
+export function parseOfflineMeta(raw: string | null | undefined): OfflineMeta | null {
+  if (!raw) return null
+  let obj: unknown
+  try {
+    obj = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  return parseMetaObject(obj)
+}
+
+/**
+ * localStorage の複数メタ(JSON 配列)→ OfflineMeta[](1データセット1コピーのメタ)。
+ * 不正項目は項目単位で捨てる(1壊れたメタが他のコピーを無効化しない)。
+ * 旧形の「単1メタの JSON オブジェクト」は1件のリストとして読む(旧 localStorage 値の互換)。
+ */
+export function parseOfflineMetaList(raw: string | null | undefined): OfflineMeta[] {
+  if (!raw) return []
+  let obj: unknown
+  try {
+    obj = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  const items = Array.isArray(obj) ? obj : [obj]
+  const out: OfflineMeta[] = []
+  for (const item of items) {
+    const meta = parseMetaObject(item)
+    if (meta) out.push(meta)
+  }
+  return out
+}
+
+/** 複数メタのリストを localStorage に置く JSON に。 */
+export function serializeOfflineMetaList(metas: OfflineMeta[]): string {
+  return JSON.stringify(metas)
+}
+
+/**
+ * 「作業中のデータセット」のローカルコピーを選ぶ(切り替えの根。シートは読み直さない)。
+ * - activeSourceId が指定されているときは**その id のコピーだけ**(コピーが無いデータセットを
+ *   選んでいるときは null = そのデータセットは未取り込み扱い。別データセットのコピーで作業しない)。
+ * - activeSourceId 未設定(旧 storage・初回)は有効なコピー → 最初のコピー(旧「1メタ」時代の挙動)。
+ */
+export function pickActiveMeta(metas: OfflineMeta[], activeSourceId: number | null | undefined): OfflineMeta | null {
+  if (activeSourceId !== null && activeSourceId !== undefined) {
+    return metas.find((m) => m.sourceId === activeSourceId) ?? null
+  }
+  return metas.find((m) => m.enabled) ?? metas[0] ?? null
 }
 
 export function serializeOfflineMeta(meta: OfflineMeta): string {

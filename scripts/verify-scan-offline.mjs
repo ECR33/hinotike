@@ -106,7 +106,7 @@ try {
   // 開始前にローカルキューを空にする(前の実行の残りが件数断言に混ざらないようにする)
   await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open('hinotike-offline', 1)
+      const req = indexedDB.open('hinotike-offline')
       req.onupgradeneeded = () => {
         for (const s of ['snapshot', 'items', 'queue']) {
           if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s)
@@ -249,11 +249,16 @@ try {
     console.log(`/items facet chips: ${await page.evaluate(() => document.querySelectorAll('.facet .chip').length)}個`)
 
     // ── ミラーの uid 紐づけ(取り込みした利用者の uid がメタに載る=別ユーザのローカル作業の根)──
+    // メタは複数ローカルコピーの JSON 配列(旧形の単1オブジェクトも読む)。作業中のコピーの uid を確認する。
     const metaUid = await page.evaluate(() => {
       const raw = localStorage.getItem('hinotike-offline-meta')
       if (!raw) return null
       try {
-        return JSON.parse(raw)?.uid ?? null
+        const obj = JSON.parse(raw)
+        const list = Array.isArray(obj) ? obj : [obj]
+        const active = Number(localStorage.getItem('hinotike-active-source'))
+        const meta = list.find((m) => m && m.sourceId === active) ?? list[0]
+        return meta?.uid ?? null
       } catch {
         return null
       }
@@ -301,7 +306,7 @@ try {
         .catch(() => failures.push('端末データの削除の注記が出ない'))
       const purged = await page.evaluate(async () => {
         const db = await new Promise((resolve, reject) => {
-          const req = indexedDB.open('hinotike-offline', 1)
+          const req = indexedDB.open('hinotike-offline')
           req.onupgradeneeded = () => {
             for (const s of ['snapshot', 'items', 'queue']) {
               if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s)
@@ -358,7 +363,7 @@ try {
         .catch(() => failures.push('ためた記録を捨てても Banner が消えない(queue が消されていない)'))
       const queueLeft = await page.evaluate(async () => {
         const db = await new Promise((resolve, reject) => {
-          const req = indexedDB.open('hinotike-offline', 1)
+          const req = indexedDB.open('hinotike-offline')
           req.onupgradeneeded = () => {
             if (!req.result.objectStoreNames.contains('queue')) req.result.createObjectStore('queue')
           }

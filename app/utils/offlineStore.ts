@@ -3,9 +3,11 @@
  * SSR では呼ばない(画面側は onMounted / client イベントからののみ呼び出す。
  * モジュール import 自体は storage を触らないので SSR バンドルに混ざっても安全)。
  *
- * - snapshot ストア: 1行(key='meta')の OfflineMeta(取り込み日時・件数・ソース定義・scan-config スナップショット)。
- *   **「今作業しているデータセット」は 1つだけ**(取り込み時に items を全消しして置き換える)。
- *   定義(public.sync_sources)は複数保持でき、そのから 1つを選んで取り込む。
+ * - snapshot ストア: **1データセット1メタ**(key=`meta:<sourceId>`)の OfflineMeta(取り込み日時・件数・ソース定義・scan-config スナップショット)。
+ *   **複数データセットのローカルコピーを同時に持つ**(2026-12-01)。取り込みは「そのデータセットのコピーだけ」を
+ *   置き換える(他データセットの行・メタは温存)。「今作業しているデータセット」は localStorage の
+ *   `hinotike-active-source` が決める — 切り替えはその id を書き換えてコピーを引き当てるだけ
+ *   (**spreadsheet を読み直さない**)。
  * - items ストア: `sourceId|code` → 行(取り込み応答の rows をそのまま。別のシートの同じ code は別人なので複合キー)。
  * - queue ストア: 記録の待機(entry.id → OfflineQueueEntry)。画面を閉じても残る。任意のタイミングで確定する。
  * - **端末の個人データの削除**: `purgeDeviceData()`(ミラー + localStorage のメタ/選択 + SW のページキャッシュを消し、
@@ -16,6 +18,7 @@
 import {
   ACTIVE_SOURCE_STORAGE_KEY,
   datasetKey,
+  datasetMetaKey,
   OFFLINE_DB_NAME,
   OFFLINE_DB_VERSION,
   OFFLINE_ITEMS_STORE,
@@ -26,8 +29,10 @@ import {
   OFFLINE_SNAPSHOT_STORE,
   parseActiveSource,
   parseOfflineMeta,
+  parseOfflineMetaList,
+  pickActiveMeta,
   serializeActiveSource,
-  serializeOfflineMeta,
+  serializeOfflineMetaList,
   type OfflineMeta,
   type OfflineQueueEntry,
 } from '#shared/utils/offline'
@@ -44,6 +49,13 @@ export interface OfflineItemRow {
   payload: Record<string, string>
 }
 
+/** items ストアの「そのデータセットの行だけ」のキー範囲(`sourceId|` prefix。code は \uffff を含まない)。
+ *  取り込みの置き換え・コピーの削除は他データセットのローカルコピーを温存するため範囲削除を使う。 */
+function itemKeyRange(sourceId: number): IDBKeyRange {
+  const prefix = `${sourceId}|`
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`, false, true)
+}
+
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION)
@@ -52,6 +64,24 @@ function openOfflineDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(OFFLINE_SNAPSHOT_STORE)) db.createObjectStore(OFFLINE_SNAPSHOT_STORE)
       if (!db.objectStoreNames.contains(OFFLINE_ITEMS_STORE)) db.createObjectStore(OFFLINE_ITEMS_STORE)
       if (!db.objectStoreNames.contains(OFFLINE_QUEUE_STORE)) db.createObjectStore(OFFLINE_QUEUE_STORE)
+      // version 1 → 2: 単1メタ(key 'meta')をその sourceId のキー(`meta:<id>`)へ移す(複数コピー共存の形)。
+      // items のキーは `sourceId|code` のままなので移行しない。旧メタは parseOfflineMeta が検証
+      // (旧形・uid 欠けは捨てられる = 再取り込みを促す。localStorage 側も parseOfflineMetaList が同じ判定)。
+      const tx = req.transaction
+      if (tx && tx.objectStoreNames.contains(OFFLINE_SNAPSHOT_STORE)) {
+        const snapshot = tx.objectStore(OFFLINE_SNAPSHOT_STORE)
+        const legacy = snapshot.get(OFFLINE_SNAPSHOT_KEY)
+        legacy.onsuccess = () => {
+          const raw = legacy.result
+          const meta = raw === undefined || raw === null ? null : parseOfflineMeta(JSON.stringify(raw))
+          if (meta) {
+            snapshot.put(meta, datasetMetaKey(meta.sourceId))
+            snapshot.delete(OFFLINE_SNAPSHOT_KEY)
+          } else if (raw !== undefined && raw !== null) {
+            snapshot.delete(OFFLINE_SNAPSHOT_KEY)
+          }
+        }
+      }
     }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'))
@@ -87,8 +117,9 @@ function offlineRead<T>(store: string, use: (objectStore: IDBObjectStore) => IDB
 }
 
 /**
- * 取り込み: ミラーを**そのデータセットで置き換える**(items を全消し→ rows を put、meta を書き込む)。
- * データセットの切替も同じ関数(前のデータセットの行は消える = 「今どちらのデータで作業するか」は1つ)。
+ * 取り込み: ミラーの**そのデータセットのコピーだけ**を置き換える(その sourceId の行を範囲削除→ rows を put、
+ * メタを `meta:<sourceId>` に書く)。他のデータセットのローカルコピーは温存されるので、
+ * 切り替えは取り込み直しなしで localStorage の「作業中のデータセット」選択だけで効く。
  *
  * meta / rows は画面側の reactive なオブジェクト(Vue の Proxy)をそのまま渡すことがある。
  * Proxy は IndexedDB の structured clone で `DataCloneError` になる(dev の取り込みで実測:
@@ -99,9 +130,9 @@ export async function offlineSaveSnapshot(meta: OfflineMeta, rows: OfflineItemRo
   const plainMeta = JSON.parse(JSON.stringify(meta)) as OfflineMeta
   const plainRows = JSON.parse(JSON.stringify(rows)) as OfflineItemRow[]
   await offlineReadWrite([OFFLINE_ITEMS_STORE, OFFLINE_SNAPSHOT_STORE], (tx) => {
-    tx.objectStore(OFFLINE_ITEMS_STORE).clear()
+    tx.objectStore(OFFLINE_ITEMS_STORE).delete(itemKeyRange(plainMeta.sourceId))
     for (const row of plainRows) tx.objectStore(OFFLINE_ITEMS_STORE).put(row, datasetKey(plainMeta.sourceId, row.code))
-    tx.objectStore(OFFLINE_SNAPSHOT_STORE).put(plainMeta, OFFLINE_SNAPSHOT_KEY)
+    tx.objectStore(OFFLINE_SNAPSHOT_STORE).put(plainMeta, datasetMetaKey(plainMeta.sourceId))
   })
 }
 
@@ -154,17 +185,28 @@ export async function offlineSetPayloadKey(sourceId: number, code: string, key: 
   })
 }
 
-/** 取り込み時のメタ(IDB 側。localStorage フラグが壊れていても config・ソース定義を引き直す)。 */
-export async function offlineReadMeta(): Promise<OfflineMeta | null> {
-  const meta = await offlineRead<OfflineMeta | null>(OFFLINE_SNAPSHOT_STORE, (s) => s.get(OFFLINE_SNAPSHOT_KEY) as IDBRequest<OfflineMeta | null>)
+/** あるデータセットのメタ(IDB 側)。コピーが無ければ null。 */
+export async function offlineReadMeta(sourceId: number): Promise<OfflineMeta | null> {
+  const meta = await offlineRead<OfflineMeta | null>(
+    OFFLINE_SNAPSHOT_STORE,
+    (s) => s.get(datasetMetaKey(sourceId)) as IDBRequest<OfflineMeta | null>,
+  )
   return meta ?? null
 }
 
-/** ミラー削除(items と meta)。記録のキューは確定できるため残す(別データセットの待機も消さない)。 */
+/** 端末にある全メタ(ローカルコピーのぶん。localStorage フラグが壊れていても config・ソース定義を引き直す)。
+ *  壊れた行は parseOfflineMetaList が項目単位で捨てる。 */
+export async function offlineReadAllMetas(): Promise<OfflineMeta[]> {
+  const rows = await offlineRead<OfflineMeta[]>(OFFLINE_SNAPSHOT_STORE, (s) => s.getAll() as IDBRequest<OfflineMeta[]>)
+  return parseOfflineMetaList(JSON.stringify(rows ?? []))
+}
+
+/** ミラーを全部捨てる(items と全メタ)。ログアウト・端末データの完全削除用。
+ *  記録のキューは確定できるため残す(データセット単位の名前除去は offlinePurgeSource)。 */
 export async function offlineDeleteSnapshot(): Promise<void> {
   await offlineReadWrite([OFFLINE_ITEMS_STORE, OFFLINE_SNAPSHOT_STORE], (tx) => {
     tx.objectStore(OFFLINE_ITEMS_STORE).clear()
-    tx.objectStore(OFFLINE_SNAPSHOT_STORE).delete(OFFLINE_SNAPSHOT_KEY)
+    tx.objectStore(OFFLINE_SNAPSHOT_STORE).clear()
   })
 }
 
@@ -233,21 +275,47 @@ export async function offlineRemoveQueueEntries(ids: string[]): Promise<void> {
   })
 }
 
-// ── localStorage の有効化フラグ+メタ(SSR では読めない。画面側は onMounted で引き当てる)──
+// ── localStorage のローカルコピーのメタ一覧(SSR では読めない。画面側は onMounted で引き当てる)──
 
-/** localStorage のメタを読む。非 client・破損・非 JSON・旧形(sourceId 無し)は null(無効扱い)。 */
-export function readOfflineMetaFromStorage(): OfflineMeta | null {
-  if (typeof localStorage === 'undefined') return null
+/** localStorage のメタ一覧を読む(JSON 配列。旧形の単1メタも1件として読む)。非 client・破損は []。 */
+export function readOfflineMetaListFromStorage(): OfflineMeta[] {
+  if (typeof localStorage === 'undefined') return []
   try {
-    return parseOfflineMeta(localStorage.getItem(OFFLINE_META_STORAGE_KEY))
+    return parseOfflineMetaList(localStorage.getItem(OFFLINE_META_STORAGE_KEY))
   } catch {
-    return null
+    return []
   }
 }
 
+/** 「作業中のデータセット」のローカルコピー(`pickActiveMeta`)。選んだ id にコピーが無ければ null(そのデータセットは未取り込み扱い)。 */
+export function readActiveMirrorFromStorage(): OfflineMeta | null {
+  return pickActiveMeta(readOfflineMetaListFromStorage(), readActiveSourceFromStorage())
+}
+
+/** 旧名の互換読み取り。「作業中のコピー」を返す(呼び出し側の「ミラー」の意味はそのまま)。 */
+export function readOfflineMetaFromStorage(): OfflineMeta | null {
+  return readActiveMirrorFromStorage()
+}
+
+/** 1コピーのメタをリストに upsert(同じ sourceId の行を置き換える。無ければ末尾に追加)。 */
 export function writeOfflineMetaToStorage(meta: OfflineMeta): void {
   if (typeof localStorage === 'undefined') return
-  localStorage.setItem(OFFLINE_META_STORAGE_KEY, serializeOfflineMeta(meta))
+  const list = readOfflineMetaListFromStorage()
+  const at = list.findIndex((m) => m.sourceId === meta.sourceId)
+  if (at >= 0) list[at] = meta
+  else list.push(meta)
+  localStorage.setItem(OFFLINE_META_STORAGE_KEY, serializeOfflineMetaList(list))
+}
+
+/** そのデータセットのメタだけを localStorage から捨てる(コピーの削除。他データセットのメタは温存)。 */
+export function removeOfflineMetaFromStorage(sourceId: number): void {
+  if (typeof localStorage === 'undefined') return
+  const list = readOfflineMetaListFromStorage().filter((m) => m.sourceId !== sourceId)
+  if (list.length === 0) {
+    clearOfflineMetaStorage()
+    return
+  }
+  localStorage.setItem(OFFLINE_META_STORAGE_KEY, serializeOfflineMetaList(list))
 }
 
 export function clearOfflineMetaStorage(): void {
@@ -282,26 +350,25 @@ export function clearActiveSourceStorage(): void {
 }
 
 /**
- * **1データセットの端末コピーだけを捨てる**(0011 の中央消去指示の apply。`useDevicePurge` が呼ぶ)。
- * - items からその sourceId の行を消す(他データセットの行は温存)
- * - メタがそのデータセットなら snapshot と localStorage のメタを消す(別のデータセットのメタは温存)
+ * **1データセットの端末コピーだけを捨てる**(0011 の中央消去指示の apply と「このコピーを削除」。
+ * `useDevicePurge`・/sync が呼ぶ)。
+ * - items からその sourceId の行を範囲削除(他データセットのローカルコピーは温存)
+ * - snapshot の `meta:<sourceId>` と localStorage のそのメタを消す(別のデータセットのメタは温存)
  * - その source の queue entry は**氏名だけ除去**して code / modeId / at を残す(記録は確定できる)
  * - 「作業中のデータセット」選択がその sourceId なら消す
  * - SW のページ缓存は全体を消す(缓存 HTML に氏名が載る。データセット単位で缓存を分けないので保守側)
  */
 export async function offlinePurgeSource(sourceId: number): Promise<{ purgedRows: number; strippedNames: number }> {
   const rows = await offlineGetAllItems(sourceId)
-  const meta = await offlineReadMeta()
   const queue = await offlineListQueue()
   const named = queue.filter((e) => e && e.sourceId === sourceId && typeof e.name === 'string' && e.name !== '')
   await offlineReadWrite([OFFLINE_ITEMS_STORE, OFFLINE_SNAPSHOT_STORE, OFFLINE_QUEUE_STORE], (tx) => {
-    const items = tx.objectStore(OFFLINE_ITEMS_STORE)
-    for (const row of rows) items.delete(datasetKey(sourceId, row.code))
-    if (meta && meta.sourceId === sourceId) tx.objectStore(OFFLINE_SNAPSHOT_STORE).delete(OFFLINE_SNAPSHOT_KEY)
+    tx.objectStore(OFFLINE_ITEMS_STORE).delete(itemKeyRange(sourceId))
+    tx.objectStore(OFFLINE_SNAPSHOT_STORE).delete(datasetMetaKey(sourceId))
     const q = tx.objectStore(OFFLINE_QUEUE_STORE)
     for (const e of named) q.put({ ...e, name: null }, e.id)
   })
-  if (meta && meta.sourceId === sourceId) clearOfflineMetaStorage()
+  removeOfflineMetaFromStorage(sourceId)
   if (readActiveSourceFromStorage() === sourceId) clearActiveSourceStorage()
   await offlineClearPageCache()
   return { purgedRows: rows.length, strippedNames: named.length }

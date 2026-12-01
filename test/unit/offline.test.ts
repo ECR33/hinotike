@@ -5,16 +5,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   datasetKey,
+  datasetMetaKey,
   localWorkAllowed,
   makeOfflineQueueId,
   mirrorBelongsToUser,
   normalizeOfflineEntries,
+  OFFLINE_SNAPSHOT_KEY,
   offlineFacets,
   offlineItemsQuery,
   offlineKeys,
   offlineScanCheckResponse,
   parseOfflineMeta,
+  parseOfflineMetaList,
+  pickActiveMeta,
   serializeOfflineMeta,
+  serializeOfflineMetaList,
   type OfflineMeta,
 } from '../../shared/utils/offline'
 import { SCAN_CODE_MAX_LENGTH, normalizeScanModes, stateOfPayload, type ScanConfigResponse, type ScanMode } from '../../shared/utils/scan'
@@ -145,6 +150,57 @@ describe('datasetKey(複数データセットを同じストアに住ませる)'
     expect(datasetKey(1, '1001')).toBe('1|1001')
     expect(datasetKey(2, '1001')).toBe('2|1001')
     expect(datasetKey(1, '1001')).not.toBe(datasetKey(2, '1001'))
+  })
+
+  it("datasetMetaKey: snapshot ストアもデータセット単位(旧単1メタキー \"meta\" と衝突しない)", () => {
+    expect(datasetMetaKey(7)).toBe('meta:7')
+    expect(datasetMetaKey(7)).not.toBe(OFFLINE_SNAPSHOT_KEY)
+    expect(datasetMetaKey(1)).not.toBe(datasetMetaKey(2))
+  })
+})
+
+describe('parseOfflineMetaList / serializeOfflineMetaList / pickActiveMeta(複数ローカルコピー)', () => {
+  /** 2つ目のデータセットのメタ(別シート。同じ code は別人)。 */
+  const sourceB: SyncSource = { ...DEFAULT_SOURCE, id: 2, name: 'チケットB', spreadsheetId: '2Abc-def_1234567890' }
+  const metaB = metaOf({ sourceId: 2, sourceName: 'チケットB', source: sourceB, snapshotAt: '2026-11-18T02:00:00.000Z', itemCount: 50 })
+
+  it('配列を往復できる(各コピーの id・定義・uid が残る)', () => {
+    const parsed = parseOfflineMetaList(serializeOfflineMetaList([metaOf(), metaB]))
+    expect(parsed.map((m) => m.sourceId)).toEqual([1, 2])
+    expect(parsed[1]?.sourceName).toBe('チケットB')
+    expect(parsed[1]?.source.spreadsheetId).toBe('2Abc-def_1234567890')
+    expect(parsed[0]?.config.modes[0]?.name).toBe('チェックイン')
+  })
+
+  it('旧形の単1メタオブジェクトは1件のリストとして読む(旧 localStorage 値の互換)', () => {
+    const parsed = parseOfflineMetaList(serializeOfflineMeta(metaOf()))
+    expect(parsed.length).toBe(1)
+    expect(parsed[0]?.sourceId).toBe(1)
+    expect(parsed[0]?.uid).toBe('uid-1')
+  })
+
+  it('不正項目は項目単位で捨てる(1壊れたメタが他のコピーを無効化しない)。破損・空は []', () => {
+    const raw = JSON.stringify([metaOf(), { enabled: true }, metaB])
+    expect(parseOfflineMetaList(raw).map((m) => m.sourceId)).toEqual([1, 2])
+    expect(parseOfflineMetaList(null)).toEqual([])
+    expect(parseOfflineMetaList('')).toEqual([])
+    expect(parseOfflineMetaList('zz')).toEqual([])
+    expect(parseOfflineMetaList('[]')).toEqual([])
+  })
+
+  it('pickActiveMeta: active id 指定はそのコピーだけ(コピーが無いデータセットは null = 別データのコピーで作業しない)', () => {
+    const list = [metaOf(), metaB]
+    expect(pickActiveMeta(list, 1)?.sourceId).toBe(1)
+    expect(pickActiveMeta(list, 2)?.sourceId).toBe(2)
+    expect(pickActiveMeta(list, 3)).toBeNull()
+    // 解除中のコピーも active id が一致すれば返す(enabled は呼び出し側で見る)
+    expect(pickActiveMeta([metaOf({ enabled: false })], 1)?.enabled).toBe(false)
+  })
+
+  it('pickActiveMeta: active id 未設定は有効なコピー → 最初のコピー(旧「1メタ」時代の挙動)', () => {
+    expect(pickActiveMeta([metaOf({ enabled: false }), metaB], null)?.sourceId).toBe(2)
+    expect(pickActiveMeta([metaOf({ enabled: false })], null)?.sourceId).toBe(1)
+    expect(pickActiveMeta([], null)).toBeNull()
   })
 })
 

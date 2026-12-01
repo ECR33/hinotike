@@ -61,8 +61,8 @@ const dirty = computed(() => JSON.stringify(drafts.value) !== loadedFrom.value)
 const busy = ref(false)
 const errorMessage = ref<string | null>(null)
 const note = ref<string | null>(null)
-/** この端末に取り込み済みのデータセットの id(onMounted で localStorage から読む。chip の ✓端末 の表示用)。 */
-const localSourceId = ref<number | null>(null)
+/** この端末に取り込み済みのデータセットの id 一覧(onMounted で localStorage のメタリストから読む。chip の ✓端末 の表示用。複数コピー保持)。 */
+const localSourceIds = ref<number[]>([])
 
 /** API の失敗を画面向けの案内にする(shared/utils/apiError の理由コード → 文言)。 */
 function describeError(e: unknown): string {
@@ -89,11 +89,14 @@ async function selectSource(source: SyncSource) {
 }
 
 onMounted(() => {
-  const meta = readOfflineMetaFromStorage()
-  // /scan で取り込み済みのデータセットがあればそれを「作業中のデータセット」として編集する(設定と実測を引き直す)。
+  // 複数ローカルコピー: この利用者が取り込んだデータセットの id を chip の ✓端末 に出す
+  localSourceIds.value = readOfflineMetaListFromStorage()
+    .filter((m) => mirrorBelongsToUser(m, authState.value?.uid))
+    .map((m) => m.sourceId)
+  // /scan で「作業中のデータセット」が取り込み済みならそれを編集する(設定と実測を引き直す)。
   // uid 不一致(別利用者が取り込んだミラー)は根にしない(別ユーザのシートへ書き込む設定を作らない)。
+  const meta = readActiveMirrorFromStorage()
   if (meta?.enabled && mirrorBelongsToUser(meta, authState.value?.uid)) {
-    localSourceId.value = meta.sourceId
     if (meta.sourceId !== activeSourceId.value) {
       activeSourceId.value = meta.sourceId
       writeActiveSourceToStorage(meta.sourceId)
@@ -267,7 +270,7 @@ const dedupeLabels: Record<ScanDedupe, string> = {
           class="btn secondary"
           :class="{ active: source.id === activeSourceId }"
           @click="selectSource(source)"
-        >{{ source.name }}<span v-if="!source.enabled"> (無効)</span><span v-if="localSourceId === source.id"> ✓端末</span></button>
+        >{{ source.name }}<span v-if="!source.enabled"> (無効)</span><span v-if="source.id !== null && localSourceIds.includes(source.id)"> ✓端末</span></button>
       </div>
       <p v-if="sources.length === 0" class="error">
         データセットがありません。「データの設定」(/sync)でスプレッドシートを追加してください。

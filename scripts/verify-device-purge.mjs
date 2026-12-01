@@ -12,7 +12,7 @@ const ok = (label, cond, extra = '') => {
 }
 
 const OPEN_DB = async () => new Promise((resolve, reject) => {
-  const req = indexedDB.open('hinotike-offline', 1)
+  const req = indexedDB.open('hinotike-offline')
   req.onupgradeneeded = () => {
     for (const s of ['snapshot', 'items', 'queue']) {
       if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s)
@@ -37,7 +37,7 @@ async function seedMirror(uid, sourceId, name) {
     localStorage.setItem('hinotike-offline-meta', JSON.stringify(meta))
     localStorage.setItem('hinotike-active-source', String(sourceId))
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open('hinotike-offline', 1)
+      const req = indexedDB.open('hinotike-offline')
       req.onupgradeneeded = () => {
         for (const s of ['snapshot', 'items', 'queue']) {
           if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s)
@@ -71,7 +71,7 @@ async function seedMirror(uid, sourceId, name) {
 async function readState() {
   return page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open('hinotike-offline', 1)
+      const req = indexedDB.open('hinotike-offline')
       req.onupgradeneeded = () => {
         for (const s of ['snapshot', 'items', 'queue']) {
           if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s)
