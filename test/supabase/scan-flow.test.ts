@@ -188,7 +188,10 @@ describeFlow('スキャンの記録: scan_modes の RLS / scan_events の証跡 
     // 履歴が消えれば削除できる(restrict は残っている行に対してだけ効く)
     const { error: delNow } = await user.from('scan_modes').delete().eq('id', mode!.id)
     expect(delNow).toBeNull()
-    // シードを戻す(次のテストが既定プリセットを読むため)
+    // シードを戻す(次のテストが既定プリセットを読むため)。
+    // `source_id` も同じデータセットで戻す — 0008 のバックフィルは既定のデータセットに紐づけるので
+    // 紐なしで再登録すると本番と違う形になり、確定(/api/scan-offline-flush)が 400 になる。
+    const { data: defaultSource } = await admin.from('sync_sources').select('id').order('id').limit(1).single()
     const { error: reErr } = await admin.from('scan_modes').insert({
       name: 'チェックイン',
       actions: [{ column: '来場済', column_at: '来場日時', literal: '済', payload_key: '来場済', payload_at_key: '来場日時' }],
@@ -196,6 +199,7 @@ describeFlow('スキャンの記録: scan_modes の RLS / scan_events の証跡 
       confirm_before_record: true,
       require_found: true,
       enabled: true,
+      source_id: defaultSource?.id ?? null,
     })
     expect(reErr).toBeNull()
   })

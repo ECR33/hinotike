@@ -15,8 +15,10 @@ import pkg from '@zxing/library'
 const { QRCodeWriter, BarcodeFormat } = pkg
 
 const base = process.argv[2] ?? 'http://127.0.0.1:3000'
-const CODE = '1018' // ローカル items に実在(田中桔平)
-const NAME = '田中桔平'
+// 測り行は**端末ミラーから選ぶ**(スキャンの照合はミラーだけが見る。固定の code/氏名は
+// シートの行が変わると確認カードが出なくなる)。取り込み後に `来場済` が空の行を選ぶ。
+let CODE = '1018'
+let NAME = '田中桔平'
 
 function matrixData(text) {
   const m = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 100, 100, new Map())
@@ -95,6 +97,36 @@ const scanning = () =>
   () => [...document.querySelectorAll('.muted')].map((p) => p.textContent ?? '').join(' | ').includes('スキャン中')
 
 const failures = []
+
+/** 端末ミラー(items ストア)の行を読む(取り込み済みの実データ。スキャンの照合はこれだけ見る)。 */
+async function mirrorRows() {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('hinotike-offline')
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    const rows = await new Promise((resolve, reject) => {
+      const tx = db.transaction('items', 'readonly')
+      const req = tx.objectStore('items').getAll()
+      req.onsuccess = () => resolve(req.result ?? [])
+      req.onerror = () => reject(tx.error)
+    })
+    db.close()
+    return rows
+  })
+}
+
+// /scan の取り込みボタンで端末ミラーを作る。**照合は端末ミラーだけ**なので、取り込まないと
+// QRを読んでもマッチせず確認カードが出ない(実測: 新しいブラウザプロファイルだと「未取り込み」で
+// 確認カードが一度も出ず FAIL していた)。
+async function importMirror() {
+  await page.getByRole('group', { name: '作業するデータセット' }).getByRole('button', { name: 'このデータを端末に取り込む' }).click()
+  await page
+    .waitForFunction(() => document.body.textContent?.includes('取り込み完了'), undefined, { timeout: 120000 })
+    .catch(() => failures.push('取り込み完了の注記が出ない(ミラーが無いとスキャンできない)'))
+}
+
 try {
   await page.goto(`${base}/login`, { waitUntil: 'networkidle' })
   // dev は Vite の hydration が後着する。先に押すと click ハンドラが未接続で通信が起きない。
@@ -102,6 +134,16 @@ try {
   await page.getByRole('button', { name: 'dev ログイン' }).click()
   await page.waitForFunction(() => location.pathname === '/scan', { timeout: 15000 })
   await page.waitForFunction(scanning, undefined, { timeout: 15000 })
+  // 照合は端末ミラーだけなので、先にこの端末へ取り込む
+  await importMirror()
+
+  // まだ 来場済 が空の行を選ぶ(= 確認カードが出る行。すでに済の行は確認カードが出ない)
+  const mirror = await mirrorRows()
+  const target = mirror.find((r) => r && typeof r.code === 'string' && r.code && !String(r.payload?.来場済 ?? '').trim()) ?? null
+  if (!target) failures.push('端末ミラーに 来場済 が空の行が無い(確認モードの測り行が無い)')
+  CODE = String(target?.code ?? CODE)
+  NAME = String(target?.payload?.氏名 ?? target?.name ?? '')
+  console.log(`測り行: code=${CODE} 氏名=${NAME}`)
 
   // チェックイン(confirm_before_record=true)= 氏名を確認してから記録するモード
   await page.getByRole('button', { name: 'チェックイン' }).click()
@@ -162,14 +204,26 @@ try {
   if (sessionBefore.includes(NAME)) failures.push('確認モードが待機列に勝手に積んだ')
 
   await page.getByRole('button', { name: /^記録$/ }).click()
+  // 取り込み済みの端末はローカル作業中なので、確認モードの「記録」は**端末にためる**だけ行う
+  // (現行の運用)。シートへ書くのは「ためた記録を確定」(通信が戻っていればここで書ける)。
   await page
-    .waitForFunction(() => document.body.textContent?.includes('シートに書き込み'), undefined, { timeout: 20000 })
-    .catch(() => failures.push('記録(flush)の注記が出ない'))
+    .waitForFunction(() => document.body.textContent?.includes('氏名を確認して端末に記録しました'), undefined, { timeout: 20000 })
+    .catch(() => failures.push('記録の注記(端末にためた)が出ない'))
+  await page.getByRole('button', { name: /ためた記録を確定/ }).click()
+  await page
+    .waitForFunction(() => document.body.textContent?.includes('シートに書き込み'), undefined, { timeout: 30000 })
+    .catch(() => failures.push('ためた記録の確定(flush)の注記が出ない'))
   console.log(`flush 注記: ${(await page.textContent('body').catch(() => '')).match(/\d+件をシートに書き込みました[^※]*/)?.[0] ?? ''}`)
 
-  // 記録された状態を**シートから**読む(server の照合 API は撤去した。flush がシート索引を打ち直すので再読は新値)
-  const after = (await sheetRows(page)).find((r) => String(r.code) === CODE)
-  const check = { state: after?.payload?.['来場済'] ?? null, recordedAt: after?.payload?.['来場日時'] ?? null }
+  // 記録された状態を**シートから**読む(server の照合 API は撤去した)。シート索引は TTL キャッシュを
+  // 通るので flush 直後の再読は古い値になり得る。新値が載るまで待つ。
+  let check = { state: null, recordedAt: null }
+  for (let i = 0; i < 9; i++) {
+    const after = (await sheetRows(page)).find((r) => String(r.code) === CODE)
+    check = { state: after?.payload?.['来場済'] ?? null, recordedAt: after?.payload?.['来場日時'] ?? null }
+    if (check.state) break
+    await page.waitForTimeout(10000)
+  }
   console.log(`記録後の状態: ${JSON.stringify(check)}`)
   if (check.state !== '済') failures.push('記録後の状態が済にならない')
   if (!check.recordedAt) failures.push('記録日時が載らない')
