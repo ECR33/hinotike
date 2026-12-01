@@ -561,14 +561,16 @@ async function importDataset(source: SyncSource | null): Promise<void> {
     let cursor = ''
     let capped = false
     let sheetTitle = ''
-    // 取り込み時の purge_epoch(/api/import が応答に載せる。0011 の消去指示比較の基準)
+    // 取り込み時の消去指示の epoch(/api/import が応答に載せる。0011 のデータセット epoch と 0013 の利用者 epoch)
     let purgeEpoch = 0
+    let userPurgeEpoch = 0
     for (;;) {
       const page = await $fetch<ImportPageResponse>('/api/import', {
         query: { sourceId, limit: OFFLINE_PAGE_BATCH, ...(cursor ? { cursor } : {}) },
       })
       sheetTitle = page.sheetTitle
       purgeEpoch = page.purgeEpoch ?? 0
+      userPurgeEpoch = page.userPurgeEpoch ?? 0
       rows.push(...page.rows.map((r) => ({ code: r.code, payload: r.payload, sourceId })))
       prepProgress.value = `${rows.length}/${page.total ?? rows.length}件 を取り込み中…`
       if (!page.nextCursor) break
@@ -589,6 +591,7 @@ async function importDataset(source: SyncSource | null): Promise<void> {
       config: cfg,
       capped,
       purgeEpoch,
+      userPurgeEpoch,
     }
     await offlineSaveSnapshot(meta, rows)
     writeOfflineMetaToStorage(meta)

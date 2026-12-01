@@ -464,6 +464,8 @@ export interface ImportPageResponse {
   importedAt: string
   /** このデータセットの現在の purge_epoch(0011。画面は取り込みメタに写して消去指示の比較に使う) */
   purgeEpoch: number
+  /** 取り込み時の自分の users.purge_epoch(0013。リボークで +1 され、端末は自分の uid のミラーを捨てる) */
+  userPurgeEpoch: number
 }
 
 /** セット番号 → A1 の列表記(0基点: 0='A', 25='Z', 26='AA')。 */

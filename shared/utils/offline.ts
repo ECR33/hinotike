@@ -150,6 +150,12 @@ export interface OfflineMeta {
    * 旧形(無いメタ)は 0 扱い = 指示(epoch>=1)ですぐ捨てられる(保守側)。
    */
   purgeEpoch?: number
+  /**
+   * 取り込み時の自分の users.purge_epoch(/api/import の応答から写す。0013 のリボーク連動消去)。
+   * リボークで +1 されると、端末は**自分の uid のミラー**を捨てる(他のユーザのミラーには効かない)。
+   * 旧形(無いメタ)は 0 扱い = リボーク指示(epoch>=1)ですぐ捨てられる(保守側)。
+   */
+  userPurgeEpoch?: number
 }
 
 /** 記録の1読み取りの待機(IndexedDB の queue ストアの行。復旧後にフラッシュする)。 */
@@ -199,6 +205,11 @@ export interface OfflineFlushResponse {
 
 // ── メタの localStorage 往復 ──────────────────────────────
 
+/** 消去指示の epoch の値(欠け・不正値は 0 = 保守側。0011 のデータセット epoch と 0013 の利用者 epoch 共通)。 */
+function parseEpochValue(v: unknown): number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0
+}
+
 /** OfflineMeta のオブジェクト1件の検証(parseOfflineMeta / parseOfflineMetaList の共通根)。不正は null。 */
 function parseMetaObject(obj: unknown): OfflineMeta | null {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
@@ -234,10 +245,9 @@ function parseMetaObject(obj: unknown): OfflineMeta | null {
       sheetHeaders: Array.isArray(config.sheetHeaders) ? config.sheetHeaders.filter((c) => typeof c === 'string') : null,
     },
     capped: o.capped === true,
-    // purge_epoch は欠け・不正値は 0(保守側: 指示は epoch>=1 なので旧メタも消去対象になる)
-    purgeEpoch: typeof o.purgeEpoch === 'number' && Number.isInteger(o.purgeEpoch) && o.purgeEpoch >= 0
-      ? o.purgeEpoch
-      : 0,
+    // 消去指示の epoch は欠け・不正値は 0(保守側: 指示は epoch>=1 なので旧メタも消去対象になる)
+    purgeEpoch: parseEpochValue(o.purgeEpoch),
+    userPurgeEpoch: parseEpochValue(o.userPurgeEpoch),
   }
 }
 

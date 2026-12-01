@@ -20,6 +20,8 @@ const requesting = ref(false)
 const requestError = ref<string | null>(null)
 const expired = ref(false)
 const waiting = ref(false)
+/** この端末のミラーを消去したか(0013。リボーク指示がここで apply される) */
+const purgedLocal = ref(false)
 
 async function requestPermission() {
   requesting.value = true
@@ -79,11 +81,15 @@ function stopPolling() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   // 缓存のズレで登録済みのユーザがここに着いた場合はすぐ /scan へ
   if (me.authorized) {
     void navigateTo('/scan')
+    return
   }
+  // リボークされたユーザがアプリを開いた瞬間 = 唯一の通信機会。消去指示(/api/purge-state は
+  // ログインしているだけで読める)を読んで、この端末の自分のミラーを捨てる(0013)。
+  purgedLocal.value = await checkDevicePurge().catch(() => false)
 })
 
 onBeforeUnmount(stopPolling)
@@ -100,6 +106,10 @@ onBeforeUnmount(stopPolling)
       <p class="muted">
         下の「許可を求める」でQRを作り、許可済みの利用者に見せて読んでもらうと
         許可リストに登録されます(登録されると自動で QRスキャン画面へ移動します)。
+      </p>
+      <!-- 0013: リボーク連動の端末消去がここで apply された旨の小さな注記 -->
+      <p v-if="purgedLocal" class="muted">
+        この端末に残っていたデータコピー(氏名・備考)を消去しました。
       </p>
     </div>
 

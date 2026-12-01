@@ -119,6 +119,23 @@ describe('parseOfflineMeta / serializeOfflineMeta', () => {
     expect(parseOfflineMeta(metaJson({ ...base, uid: 'uid-1' }))?.uid).toBe('uid-1')
   })
 
+  it('消去指示の epoch は欠け・不正値は 0(0011 の dataset epoch と 0013 の利用者 epoch。旧メタも消去対象)', () => {
+    const base = { enabled: true, snapshotAt: at, itemCount: 2, config: { modes: [] } }
+    expect(parseOfflineMeta(metaJson(base))?.purgeEpoch).toBe(0)
+    expect(parseOfflineMeta(metaJson(base))?.userPurgeEpoch).toBe(0)
+    const raw = metaJson({ ...base, purgeEpoch: 3, userPurgeEpoch: 2 })
+    expect(parseOfflineMeta(raw)?.purgeEpoch).toBe(3)
+    expect(parseOfflineMeta(raw)?.userPurgeEpoch).toBe(2)
+    // 負数・非整数・文字列は 0 に直す(指示は epoch>=1 なので保守側に倒す)
+    expect(parseOfflineMeta(metaJson({ ...base, purgeEpoch: -1 }))?.purgeEpoch).toBe(0)
+    expect(parseOfflineMeta(metaJson({ ...base, userPurgeEpoch: 1.5 }))?.userPurgeEpoch).toBe(0)
+    expect(parseOfflineMeta(metaJson({ ...base, userPurgeEpoch: 'x' }))?.userPurgeEpoch).toBe(0)
+    // serialize→parse の往復で両方が残る(リボーク指示の比較基準が保存される)
+    const round = parseOfflineMeta(serializeOfflineMeta(metaOf({ purgeEpoch: 4, userPurgeEpoch: 5 })))
+    expect(round?.purgeEpoch).toBe(4)
+    expect(round?.userPurgeEpoch).toBe(5)
+  })
+
   it('DB の snake_case actions も normalize で補われる(jsonb 由来の形そのままでも動く)', () => {
     const raw = metaJson({
       enabled: true,

@@ -2,7 +2,8 @@
  * 最小の手書き Database 型(supabase gen types が不要な環境でもモジュールが型解決できるように)。
  * supabase/migrations の users / user_email_domains / sync_sources(0007) /
  * scan_modes・scan_events(0006 + 0008 の source_id)と一致させること。
- * users の avatar_url / provider / provider_subject は 0010(登録時の身分スナップショット)。
+ * users の avatar_url / provider / provider_subject は 0010(登録時の身分スナップショット)、
+ * can_purge は 0011、revoked_at / revoked_by は 0012、users.purge_epoch と purge_events.target_email は 0013。
  * 旧 `items` と `sync_settings`(0001 / 0003〜0005)は 0009 で drop したため載せない。
  * 本番で正確な型が必要なら `supabase gen types typescript --local --schema public` で置き換える。
  */
@@ -26,6 +27,8 @@ export type Database = {
           /** ログイン権限のリボーク(0012)。null = 有効。revoked の行は is_registered_user() が false → 全アクセス拒否 */
           revoked_at: string | null
           revoked_by: string | null
+          /** リボーク連動の端末ミラー消去の単調カウンタ(0013)。revoke_user が +1 し、端末は自分の uid のミラーを捨てる */
+          purge_epoch: number
         }
         Insert: {
           id?: string
@@ -41,6 +44,7 @@ export type Database = {
           can_purge?: boolean
           revoked_at?: string | null
           revoked_by?: string | null
+          purge_epoch?: number
         }
         Update: {
           id?: string
@@ -56,6 +60,7 @@ export type Database = {
           can_purge?: boolean
           revoked_at?: string | null
           revoked_by?: string | null
+          purge_epoch?: number
         }
         Relationships: []
       }
@@ -211,7 +216,7 @@ export type Database = {
         }
         Relationships: []
       }
-      /** 消去指示の監査(0011。select/insert のみ = 証跡は不変。insert は RPC のみ) */
+      /** 消去指示の監査(0011。select/insert のみ = 証跡は不変。insert は RPC のみ)。0013 の利用者単位の指示は source_id=null / target_email=<リボークされた email> */
       purge_events: {
         Row: {
           seq: number
@@ -219,18 +224,22 @@ export type Database = {
           source_id: number | null
           actor_email: string | null
           issued_by: string | null
+          /** 利用者単位の消去指示(0013)で消対象になった email。データセット指示は null */
+          target_email: string | null
           at: string
         }
         Insert: {
           source_id?: number | null
           actor_email?: string | null
           issued_by?: string | null
+          target_email?: string | null
           at?: string
         }
         Update: {
           source_id?: number | null
           actor_email?: string | null
           issued_by?: string | null
+          target_email?: string | null
           at?: string
         }
         Relationships: []
@@ -251,8 +260,10 @@ export type Database = {
       list_users: { Args: Record<string, never>; Returns: Record<string, unknown> }
       /** ログイン権限のリボーク(migrations/0012)。can_purge ガード。jsonb を返す(status / email) */
       revoke_user: { Args: { p_email: string }; Returns: Record<string, unknown> }
-      /** リボークの解除(migrations/0012)。can_purge ガード。jsonb を返す(status / email) */
+      /** リボークの解除(migrations/0012)。can_purge ガード。jsonb を返す(status / email)。purge_epoch は戻さない(単調増加) */
       restore_user: { Args: { p_email: string }; Returns: Record<string, unknown> }
+      /** 消去指示の読み取り(migrations/0013)。authenticated なら読める(revoked・未登録も含む)。jsonb を返す(status / uid / epochs / user_purge_epoch) */
+      purge_state: { Args: Record<string, never>; Returns: Record<string, unknown> }
     }
     Enums: Record<string, never>
     CompositeTypes: Record<string, never>

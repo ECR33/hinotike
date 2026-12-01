@@ -19,16 +19,16 @@ export default defineEventHandler(async (event): Promise<ImportPageResponse> => 
   const source = await requireSource(event, query.sourceId)
   const dataset = await datasetFromSource(event, source)
 
-  // 消去指示の現在 epoch(0011)。取り込みメタに写す基準になる(取り込み自体は指示と無関係に走る —
-  // イベント終了後の再取り込み = 新しいイベントなので、現在 epoch をそのまま写す)
-  const { data: epochRow, error: epochError } = await supabase
-    .from('sync_sources')
-    .select('purge_epoch')
-    .eq('id', source.id ?? 0)
-    .maybeSingle()
-  if (epochError) {
-    console.error('[import] purge_epoch lookup:', epochError.message)
+  // 消去指示の現在 epoch(0011 のデータセット epoch + 0013 の利用者 epoch)。取り込みメタに写す基準になる
+  // (取り込み自体は指示と無関係に走る — イベント終了後の再取り込み = 新しいイベントなので現在値をそのまま写す)。
+  // 失敗時は 0(保守側: 指示は epoch>=1 なのでメタはすぐ消去対象になる)。
+  const { data: purgeState, error: purgeError } = await supabase.rpc('purge_state')
+  if (purgeError) {
+    console.error('[import] purge_state:', purgeError.message)
   }
+  const ps = purgeState as { epochs?: Record<string, number> | null; user_purge_epoch?: number } | null
+  const purgeEpoch = ps?.epochs?.[String(source.id ?? 0)] ?? 0
+  const userPurgeEpoch = ps?.user_purge_epoch ?? 0
 
   const offsetRaw = typeof query.cursor === 'string' ? Number(query.cursor) : 0
   const offset = Number.isInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0
@@ -47,6 +47,7 @@ export default defineEventHandler(async (event): Promise<ImportPageResponse> => 
     filtered: dataset.filtered,
     truncated: dataset.truncated,
     importedAt: new Date(dataset.index.fetchedAt).toISOString(),
-    purgeEpoch: epochRow?.purge_epoch ?? 0,
+    purgeEpoch,
+    userPurgeEpoch,
   }
 })
