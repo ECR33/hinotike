@@ -7,6 +7,7 @@ import {
   sanitizeDriveSearch,
   sheetAccessReasonOf,
   spreadsheetIdFrom,
+  topLevelFolderEntries,
 } from '../../shared/utils/sync'
 
 describe('sanitizeDriveSearch(Drive の検索語の正規化)', () => {
@@ -78,6 +79,27 @@ describe('drivePathLabel(候補行に出す場所)', () => {
     expect(drivePathLabel('親のみ')).toBe('親のみ')
     expect(drivePathLabel(null)).toBe('')
     expect(drivePathLabel('')).toBe('')
+  })
+})
+
+describe('topLevelFolderEntries(根の一覧は最上位のフォルダだけ)', () => {
+  it('マイドライブの直下(parents に root)と、親が一覧に無いフォルダ(共有ドライブの直下)を残す', () => {
+    const rows = [
+      { id: 'folderRootA', name: 'ひのまつり2026', parents: ['root'] },
+      { id: 'sharedTopB', name: '一般会計', parents: ['driveIdXYZ'] },
+      { id: 'deepC', name: '00fca1689112797ee8133a370592b76f', parents: ['folderRootA'] },
+      { id: 'deepD', name: '063c3544240ce6b6ec618b92161874e4', parents: ['sharedTopB'] },
+    ]
+    expect(topLevelFolderEntries(rows)).toEqual([
+      { id: 'folderRootA', name: 'ひのまつり2026' },
+      { id: 'sharedTopB', name: '一般会計' },
+    ])
+  })
+
+  it('親が不明(親の列が空)は最上位として残す(見落としを防ぐ)', () => {
+    expect(topLevelFolderEntries([{ id: 'x', name: '親が見えないフォルダ' }])).toEqual([
+      { id: 'x', name: '親が見えないフォルダ' },
+    ])
   })
 })
 

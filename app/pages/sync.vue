@@ -127,9 +127,9 @@ async function browseFiles(): Promise<void> {
     const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '全体'
     driveNote.value = res.ok
       ? res.files.length === 0 && res.folders.length === 0
-        ? `${where}にシートもフォルダもありません${res.search ? ` (検索: "${res.search}")` : ''}。シートをサービスアカウント(${serviceAccountEmail.value ?? '鍵未設定'})に共有してください`
-        : `${where}: フォルダ ${res.folders.length}件 / シート ${res.files.length}件${res.truncated ? '(それぞれ上位のみ。名前で絞り込んでください)' : ''} — シートを選ぶと ID とワークシートのタブがこの欄に写ります`
-      : (res.error ?? '一覧を取得できません(Drive API が有効か、サービスアカウントのアクセス権を確認してください)')
+        ? `${where}にフォルダもシートがありません${res.search ? ` (検索: "${res.search}")` : ''} — このログインの Google 権限で見える範囲が空です(共有されていないシートは候補に出ません)`
+        : `${where}: フォルダ ${res.folders.length}件 / シート ${res.files.length}件${res.truncated ? '(上位のみ。名前で絞り込んでください)' : ''} — シートを選ぶと ID とワークシートのタブがこの欄に写ります`
+      : (res.error ?? '一覧を取得できません(Drive API が有効か、このログインの Drive の権限を確認してください)')
   } catch (e) {
     driveFiles.value = []
     driveFolders.value = []
@@ -628,7 +628,9 @@ const workingSourceId = computed(() => activeSourceId.value)
         <!-- 群の見出し。フォルダ行は「名前」が出るので、自動作成された識別子のような名前が
              IDのように見える(実測: 32文字の16進のような名前のフォルダが並んでいた)。
              種類を明示して、IDのように見える行がフォルダであることを分かるようにする -->
-        <p v-if="driveFolders.length" class="group-label">フォルダ {{ driveFolders.length }}件(タップで中に入る)</p>
+        <p v-if="driveFolders.length" class="group-label">
+          {{ driveFolderId === null ? '最上位のフォルダ' : 'サブフォルダ' }} {{ driveFolders.length }}件(タップで中に入る)
+        </p>
         <div v-if="driveFolders.length" class="folders">
           <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" :title="d.id" @click="openFolder(d)">
             <span class="folder-mark">▸</span><span class="fname">{{ d.name }}</span>

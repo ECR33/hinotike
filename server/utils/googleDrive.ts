@@ -22,7 +22,9 @@ import {
   driveFolderQuery,
   driveSheetQuery,
   isSafeDriveId,
+  sanitizeDriveSearch,
   SPREADSHEET_MIME,
+  topLevelFolderEntries,
   type DriveFileEntry,
   type DriveFolderEntry,
 } from '#shared/utils/sync'
@@ -33,6 +35,8 @@ const DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
 export const DRIVE_LIST_MAX = 50
 /** 親フォルダをたどる上限 hop(実運用の深さ 3〜4 程度まで。それ先は読めないパスとして扱う)。 */
 export const DRIVE_PATH_MAX_HOPS = 3
+/** 根の一覧で**扫描する**フォルダの上限(最上位だけ残すため、階層を問わず広めに引く)。Drive 側は 1000。 */
+export const DRIVE_FOLDER_SCAN_MAX = 300
 /** 1ホップで引く親フォルダ id の上限(シート50件の親は高々50種。個別 GET なので上限で抑える)。 */
 export const DRIVE_PARENT_MAX = 20
 
@@ -172,8 +176,10 @@ export async function listDriveEntries(
       ...sharedDriveParams(),
       q: driveFolderQuery(opts.search, folderId),
       orderBy: 'name asc',
-      pageSize: String(DRIVE_LIST_MAX),
-      fields: 'nextPageToken,files(id,name)',
+      // 根のとき: Drive の files.list は親の条件が無いと**すべての階層のフォルダ**を返す(実測で
+      // 深い階層のフォルダが先頭に来た)。よって広く引いてから**最上位だけ**残す(DRIVE_FOLDER_SCAN_MAX)。
+      pageSize: String(folderId ? DRIVE_LIST_MAX : DRIVE_FOLDER_SCAN_MAX),
+      fields: 'nextPageToken,files(id,name,parents)',
     }),
   )
   const sheetList = await driveGet(
@@ -187,9 +193,13 @@ export async function listDriveEntries(
     }),
   )
 
-  const folders: DriveFolderEntry[] = folderList.files
+  // 根(検索なし)= 最上位のフォルダだけ。フォルダの中 or 検索語があるときは Drive が返した並びをそのまま使う
+  // (Drive の名前検索は階層を横断して効く = 深い場所のフォルダも検索で出せる)
+  const folderRows: { id: string; name: string; parents?: string[] }[] = folderList.files
     .filter((f) => isSafeDriveId(f.id))
-    .map((f) => ({ id: f.id as string, name: driveName(f) }))
+    .map((f) => ({ id: f.id as string, name: driveName(f), parents: f.parents }))
+  const atRoot = folderId === undefined && !sanitizeDriveSearch(opts.search)
+  const folders: DriveFolderEntry[] = atRoot ? topLevelFolderEntries(folderRows) : folderRows
 
   // シートの親フォルダの名前をまとめて引く(フォルダ内では親 = 現在のフォルダなので 1回の batch で済む)
   const parentIds = sheetList.files.flatMap((f) => (f.parents ?? []).filter(isSafeDriveId))

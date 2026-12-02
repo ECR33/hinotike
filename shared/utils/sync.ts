@@ -508,6 +508,33 @@ export interface DriveFolderEntry {
   name: string
 }
 
+/** Drive の folder 行(id・名前・親)。根の画面は親を見て「最上位」だけを残す。 */
+export interface DriveFolderRow {
+  id: string
+  name: string
+  parents?: string[]
+}
+
+/**
+ * フォルダ行から**最上位だけ**を拾う。
+ * Drive の `files.list` は親の条件を付けないと**すべての階層のフォルダ**を返す(実測: 深い階層の
+ * 識別子のような名前のフォルダが先頭に来た)。根の画面は階層をたどる入口にしますので最上位だけ出す:
+ * - マイドライブの直下 = 親に `root` が含まれる
+ * - 共有ドライブの直下 = 親の id がこの一覧の中のフォルダに無い(共有ドライブの root はフォルダとして現れない)
+ * 親が一覧に無いフォルダ(スキャン上限を超えた階層)は最上位として扱う(見落とさないための宽松的側)。
+ */
+export function topLevelFolderEntries(rows: DriveFolderRow[]): DriveFolderEntry[] {
+  const listed = new Set(rows.map((r) => r.id))
+  return rows
+    .filter((r) => {
+      const parents = r.parents ?? []
+      if (parents.length === 0) return true
+      if (parents.includes('root')) return true
+      return !parents.some((p) => listed.has(p))
+    })
+    .map((r) => ({ id: r.id, name: r.name }))
+}
+
 /**
  * /api/drive-files の応答(**ログイン中のユーザの Google 権限**で見たフォルダ + シート一覧)。
  * サービスアカウントの権限で読んだ一覧は「共有されているものすべて」が見えて漏れるため、
