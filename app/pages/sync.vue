@@ -543,9 +543,11 @@ const workingSourceId = computed(() => activeSourceId.value)
           </button>
         </div>
         <p class="muted">
-          一覧はサービスアカウント(<span class="mono">{{ serviceAccountEmail ?? '鍵未設定' }}</span>)に共有されている
-          スプレッドシートです。共有されていないシートはこのアプリで読み取れないため、候補にも出ません
+          一覧はサービスアカウントに共有されているスプレッドシートです。共有されていないシートはこのアプリで読み取れないため、候補にも出ません
         </p>
+        <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
+             ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
+        <p class="muted">共有先: <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
         <div v-if="driveFiles.length" class="files">
           <button
             v-for="f in driveFiles"
@@ -557,7 +559,7 @@ const workingSourceId = computed(() => activeSourceId.value)
           >
             <span class="fname">{{ f.name }}</span>
             <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>
-            <span class="mono muted">{{ f.id }}</span>
+            <span class="file-id mono muted">{{ f.id }}</span>
           </button>
         </div>
         <p v-if="driveNote" class="muted">{{ driveNote }}</p>
@@ -568,7 +570,7 @@ const workingSourceId = computed(() => activeSourceId.value)
       </div>
 
       <p v-if="parsedFromLink" class="muted">
-        リンクから ID を取り出しました: <span class="mono">{{ resolvedSpreadsheetId }}</span>
+        リンクから ID を取り出しました: <span class="mono breakable">{{ resolvedSpreadsheetId }}</span>
       </p>
       <p v-else-if="spreadsheetId.trim() && !resolvedSpreadsheetId" class="muted">
         ID を読み出せません。上の「ファイルを探す」で選ぶか、シートのリンク(共有ダイアログでコピーできる URL)を貼るか、ID 部分を入力してください
@@ -799,6 +801,23 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .fname {
   font-weight: 600;
+}
+
+/**
+ * 折り返されない長い token(メールアドレス・シート ID)を強制的に折り返す。
+ * `mono` は等幅の長い文字列なので、折り返し指定が無いと要素が画面幅を超えて
+ * ページ全体の横スクロールになる(実測: ファイルブラウザの案内行)。
+ */
+.breakable {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ファイル候補の ID は1行目(名前・更新日時)の下に置く = 短い項目の並びを崩さない */
+.file-id {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .actions {
