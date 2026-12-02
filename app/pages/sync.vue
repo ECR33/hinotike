@@ -9,6 +9,7 @@ import {
   type DriveFileEntry,
   type DriveFileListResponse,
   type DriveFolderEntry,
+  type DriveGroup,
   type ImportPageResponse,
   type SheetAccessReason,
   type SheetNamesResponse,
@@ -75,12 +76,12 @@ const AUTO_DATASET_NAME_RE = /^新しいデータセット \d+$/
 
 const browsing = ref(false)
 const driveSearch = ref('')
-/** 作業中のフォルダ(null = 共有されている全体)。 */
+/** 作業中のフォルダ/共有ドライブ(null = 根)。 */
 const driveFolderId = ref<string | null>(null)
-/** 根から現在のフォルダまでの名前列(パンクリンク。server が返したパスを写す)。 */
+/** 根から現在の位置までの名前列(パンクリンク。server が返したパスを写す)。 */
 const drivePath = ref<DriveFolderEntry[]>([])
-const driveFolders = ref<DriveFolderEntry[]>([])
-const driveFiles = ref<DriveFileEntry[]>([])
+/** 群ごとの一覧(根: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群)。 */
+const driveGroups = ref<DriveGroup[]>([])
 const driveNote = ref<string | null>(null)
 /** 一覧から選んだファイル(ID 欄を直接編集すると消える = 表示は現在の ID に従う)。 */
 const pickedFile = ref<DriveFileEntry | null>(null)
@@ -102,9 +103,10 @@ watch(resolvedSpreadsheetId, (id) => {
 })
 
 /**
- * 現在のフォルダの中の一覧を出す(`GET /api/drive-files?folder=&search=`)。
+ * 現在の位置の一覧を出す(`GET /api/drive-files?folder=&search=`)。
  * **このログイン中のユーザの Google 権限**で読む = そのユーザが Drive で見ているものだけが候補
  * (サービスアカウントの権限で読むと、共有されているものすべてが見えて漏れる)。
+ * 根は3群: **マイドライブの直下** / **共有されている項目**(Shared with me)/ **共有ドライブ**。
  * フォルダ(名前順)を先、シート(更新日時新しい順)を後に並べる。シートには親フォルダのパスが付く
  * = 同名のシートが見分けられる(実運用で「チケット」の同名が多数あり、名前だけでは選べなかった)。
  * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
@@ -121,18 +123,18 @@ async function browseFiles(): Promise<void> {
       },
       headers: useRequestHeaders(['cookie']),
     })
-    driveFiles.value = res.files
-    driveFolders.value = res.folders
+    driveGroups.value = res.groups
     drivePath.value = res.path
-    const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '全体'
+    const counts = res.groups.map((g) => `${g.label || 'この場所'}: ${g.folders.length + g.files.length}件`)
+    const total = res.groups.reduce((n, g) => n + g.folders.length + g.files.length, 0)
+    const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '根(マイドライブの直下 + 共有されている項目)'
     driveNote.value = res.ok
-      ? res.files.length === 0 && res.folders.length === 0
+      ? total === 0
         ? `${where}にフォルダもシートがありません${res.search ? ` (検索: "${res.search}")` : ''} — このログインの Google 権限で見える範囲が空です(共有されていないシートは候補に出ません)`
-        : `${where}: フォルダ ${res.folders.length}件 / シート ${res.files.length}件${res.truncated ? '(上位のみ。名前で絞り込んでください)' : ''} — シートを選ぶと ID とワークシートのタブがこの欄に写ります`
+        : `${where}: ${counts.join(' / ')}${res.truncated ? '(上位のみ。名前で絞り込んでください)' : ''} — シートを選ぶと ID とワークシートのタブがこの欄に写ります`
       : (res.error ?? '一覧を取得できません(Drive API が有効か、このログインの Drive の権限を確認してください)')
   } catch (e) {
-    driveFiles.value = []
-    driveFolders.value = []
+    driveGroups.value = []
     driveNote.value = describeError(e)
   } finally {
     browsing.value = false
@@ -596,7 +598,7 @@ const workingSourceId = computed(() => activeSourceId.value)
       <div class="browser">
         <!-- 階層の位置(パンクリンク)。根 = 「全体」(このログインの Google 権限で見える範囲) -->
         <div class="crumbs">
-          <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">全体</button>
+          <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">根</button>
           <button
             v-for="(c, i) in drivePath"
             :key="c.id"
@@ -619,40 +621,43 @@ const workingSourceId = computed(() => activeSourceId.value)
           </button>
         </div>
         <p class="muted">
-          一覧は<strong>このログイン(Google)の権限</strong>で見えるフォルダとスプレッドシートです(<strong>ファイルの情報だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
+          一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報と共有ドライブの名前だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
         </p>
+        <p class="muted">▸ はフォルダ(<strong>タップで中に入る</strong>)、◆ は共有ドライブ。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
         <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
              ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
         <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
-        <!-- フォルダを先に並べる(タップで中に入る = 同名のシートを場所で選べる) -->
-        <!-- 群の見出し。フォルダ行は「名前」が出るので、自動作成された識別子のような名前が
-             IDのように見える(実測: 32文字の16進のような名前のフォルダが並んでいた)。
-             種類を明示して、IDのように見える行がフォルダであることを分かるようにする -->
-        <p v-if="driveFolders.length" class="group-label">
-          {{ driveFolderId === null ? '最上位のフォルダ' : 'サブフォルダ' }} {{ driveFolders.length }}件(タップで中に入る)
-        </p>
-        <div v-if="driveFolders.length" class="folders">
-          <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" :title="d.id" @click="openFolder(d)">
-            <span class="folder-mark">▸</span><span class="fname">{{ d.name }}</span>
-          </button>
-        </div>
-        <p v-if="driveFiles.length" class="group-label">スプレッドシート {{ driveFiles.length }}件(選ぶと下の ID 欄に写ります)</p>
-        <div v-if="driveFiles.length" class="files">
-          <button
-            v-for="f in driveFiles"
-            :key="f.id"
-            class="file"
-            :class="{ active: f.id === resolvedSpreadsheetId }"
-            type="button"
-            @click="pickFile(f)"
-          >
-            <span class="fname">{{ f.name }}</span>
-            <!-- 場所(親フォルダのパス)。同名のシートが並ぶとき、これが区別の根になる。
-                 長いパスは末尾2段だけ出す(title に全体) = 候補行が縦に膨らまない -->
-            <span v-if="f.folderPath" class="file-place" :title="f.folderPath">{{ drivePathLabel(f.folderPath) }}</span>
-            <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>
-            <span class="file-id mono muted">{{ f.id }}</span>
-          </button>
+        <!-- 群の見出し。根は「マイドライブの直下 / 共有されている項目 / 共有ドライブ」に分ける
+             (Drive の files.list は親の条件を付けないと全階層を返すので、階層の入口は親の形で決める)。
+             フォルダ行は「名前」が出るので、自動作成された識別子のような名前が IDのように見える
+             (実測: 32文字の16進のような名前のフォルダが並んでいた) = 群と種類を明示する -->
+        <div v-for="(g, gi) in driveGroups" :key="gi" class="group">
+          <p class="group-label">
+            {{ g.label || 'この場所の中' }}<span class="muted">({{ g.folders.length }}フォルダ / {{ g.files.length }}シート)</span>
+          </p>
+          <div v-if="g.folders.length" class="folders">
+            <button v-for="d in g.folders" :key="d.id" class="folder" type="button" :title="d.id" @click="openFolder(d)">
+              <span class="folder-mark">{{ d.kind === 'drive' ? '◆' : '▸' }}</span><span class="fname">{{ d.name }}</span>
+              <span v-if="d.kind === 'drive'" class="file-place">共有ドライブ</span>
+            </button>
+          </div>
+          <div v-if="g.files.length" class="files">
+            <button
+              v-for="f in g.files"
+              :key="f.id"
+              class="file"
+              :class="{ active: f.id === resolvedSpreadsheetId }"
+              type="button"
+              @click="pickFile(f)"
+            >
+              <span class="fname">{{ f.name }}</span>
+              <!-- 場所(親フォルダのパス)。同名のシートが並ぶとき、これが区別の根になる。
+                   長いパスは末尾2段だけ出す(title に全体) = 候補行が縦に膨らまない -->
+              <span v-if="f.folderPath" class="file-place" :title="f.folderPath">{{ drivePathLabel(f.folderPath) }}</span>
+              <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>
+              <span class="file-id mono muted">{{ f.id }}</span>
+            </button>
+          </div>
         </div>
         <p v-if="driveNote" class="muted">{{ driveNote }}</p>
         <p v-if="pickedFile" class="muted">
@@ -914,12 +919,19 @@ const workingSourceId = computed(() => activeSourceId.value)
   color: var(--accent, #38bdf8);
 }
 
-/* 群の見出し(フォルダ / スプレッドシート)。行の名前が IDのように見えるのを防ぎ、種類を明確にする */
+/* 群の見出し(マイドライブの直下 / 共有されている項目 / 共有ドライブ)。行の名前が IDのように見えるのを防ぎ、種類を明確にする */
 .group-label {
   margin: 10px 0 4px;
   font-size: 12px;
   color: var(--muted, #94a3b8);
   letter-spacing: 0.04em;
+}
+
+/* 群の区切り(左に細い線)。階層の入口が群ごとに分かるようにする */
+.group {
+  border-left: 2px solid #223049;
+  padding-left: 8px;
+  margin-top: 6px;
 }
 
 /* 共有されていないときの案内(アプリが読めない = 取り込みは失敗する)。共有導線を目立たせる */

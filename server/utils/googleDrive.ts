@@ -7,9 +7,11 @@
  * 見えた(実測: PTA ドライブの全フォルダが並んでいた)。ユーザのトークンなら「そのユーザが見ているもの」
  * だけが候補になる(登録・取り込みは引き続きサービスアカウントが読む = 共有されていないものは失敗する)。
  *
- * - scope は**メタデータのみ**(`drive.metadata.readonly` = `shared/utils/auth.ts` の `GOOGLE_OAUTH_SCOPES`)。
- *   ここで読むのは id / 名前 / mimeType / 更新日時 / webViewLink / parents だけで、シートの中身は読まない
- *   (= 最小の権限。内容をダウンロードできる `drive.readonly` は要求しない)
+ * - scope は `shared/utils/auth.ts` の `GOOGLE_OAUTH_SCOPES`(`drive.readonly`)。
+ *   ここで読むのは id / 名前 / mimeType / 更新日時 / webViewLink / parents と共有ドライブの名前だけ =
+ *   **シートの中身は読まない**。共有ドライブの名前と直下を出すには `drives.list` が必要で、
+ *   メタデータのみ(`drive.metadata.readonly`)では読めない(Drive の scope 一覧上、`drives.list` は
+ *   `drive` / `drive.readonly` 側)。共有ドライブが読めないときもマイドライブと共有項目の一覧は出る。
  * - googleapis は使わない(`googleSheets.ts` と同じ理由: Workers で Node 依存が重い/相性の問題)
  * - PTA のファイルは**共有ドライブ**側にあるので `supportsAllDrives` / `includeItemsFromAllDrives` を付ける
  *   (無いと一覧が空になる)
@@ -19,24 +21,35 @@
  */
 
 import {
+  driveEntrySection,
   driveFolderQuery,
+  driveMyRootFolderQuery,
+  driveMyRootSheetQuery,
+  driveScanFolderQuery,
+  driveScanSheetQuery,
   driveSheetQuery,
   isSafeDriveId,
-  sanitizeDriveSearch,
   SPREADSHEET_MIME,
-  topLevelFolderEntries,
+  type DriveEntrySection,
   type DriveFileEntry,
   type DriveFolderEntry,
+  type DriveGroup,
 } from '#shared/utils/sync'
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
+/** 共有ドライブの一覧(drives.list。メタデータ scope では読めない = `drive.readonly` が必要)。 */
+const DRIVE_DRIVES_API = 'https://www.googleapis.com/drive/v3/drives'
 
 /** 一覧の最大件数(フォルダ・シートそれぞれ。画面の候補は上位のみ = 絞り込みの案内用)。Drive 側は 1000。 */
 export const DRIVE_LIST_MAX = 50
+/** 根のスキャンで引くフォルダの上限(共有の最上位を親の形で判定するため、階層を問わず広めに引く)。 */
+export const DRIVE_FOLDER_SCAN_MAX = 300
+/** 根のスキャンで引くシートの上限(更新日時新しい順。深い階層のシートは群分けで落とす)。 */
+export const DRIVE_SHEET_SCAN_MAX = 150
+/** 根に出す共有ドライブの上限(PTA は数ドライブ。画面の膨張を防ぐ)。 */
+export const DRIVE_DRIVES_MAX = 10
 /** 親フォルダをたどる上限 hop(実運用の深さ 3〜4 程度まで。それ先は読めないパスとして扱う)。 */
 export const DRIVE_PATH_MAX_HOPS = 3
-/** 根の一覧で**扫描する**フォルダの上限(最上位だけ残すため、階層を問わず広めに引く)。Drive 側は 1000。 */
-export const DRIVE_FOLDER_SCAN_MAX = 300
 /** 1ホップで引く親フォルダ id の上限(シート50件の親は高々50種。個別 GET なので上限で抑える)。 */
 export const DRIVE_PARENT_MAX = 20
 
@@ -70,6 +83,27 @@ async function driveGet(token: string, params: URLSearchParams): Promise<{ files
   }
   const json = (await res.json()) as { files?: DriveRaw[]; nextPageToken?: string | null }
   return { files: json.files ?? [], nextPageToken: json.nextPageToken ?? null }
+}
+
+/**
+ * 共有ドライブの一覧(`drives.list`)。根の画面の「共有ドライブ」群に使う。
+ * 失敗(権限が無い/Drive API の共有ドライブ無効)は**空**にする = マイドライブと共有項目の一覧は
+ * そのまま動く(一覧全体を落とさない)。
+ */
+async function sharedDriveList(token: string): Promise<DriveFolderEntry[]> {
+  try {
+    const res = await fetch(
+      `${DRIVE_DRIVES_API}?pageSize=${DRIVE_DRIVES_MAX}&fields=drives(id,name)`,
+      { headers: { authorization: `Bearer ${token}` } },
+    )
+    if (!res.ok) return []
+    const json = (await res.json()) as { drives?: DriveRaw[] }
+    return (json.drives ?? [])
+      .filter((d) => isSafeDriveId(d.id))
+      .map((d) => ({ id: d.id as string, name: driveName(d), kind: 'drive', section: 'drive' }))
+  } catch {
+    return []
+  }
 }
 
 /** Drive の名前(空名は画面に出せる形に直す)。 */
@@ -128,19 +162,25 @@ function folderPathOf(parents: string[], info: Map<string, DriveParentInfo>): st
   return names.length ? names.join(' / ') : null
 }
 
-/** 現在のフォルダの breadcrumb(根 → 現在のフォルダの名前列)。読めないフォルダは空。 */
-async function breadcrumbOf(token: string, folderId: string): Promise<DriveFolderEntry[]> {
+/**
+ * 現在の位置の breadcrumb(根 → 現在の位置)。
+ * 共有ドライブの直下を開いたときは `drives` の名前を使う(`files.get` はドライブ id を読めない = 実測)。
+ * 読めないフォルダは空列になる(画面は「(このフォルダは読めません)」を出す)。
+ */
+async function breadcrumbOf(token: string, folderId: string, drives: DriveFolderEntry[]): Promise<DriveFolderEntry[]> {
+  const drive = drives.find((d) => d.id === folderId)
+  if (drive) return [drive]
   const info = await folderInfoMap(token, [folderId])
   const hit = info.get(folderId)
   if (!hit) return []
-  const chain: DriveFolderEntry[] = [{ id: folderId, name: hit.name }]
+  const chain: DriveFolderEntry[] = [{ id: folderId, name: hit.name, kind: 'folder', section: 'mine' }]
   const seen = new Set<string>([folderId])
   let current: string | undefined = hit.parents[0]
   while (isSafeDriveId(current) && !seen.has(current)) {
     seen.add(current)
     const parent = info.get(current)
     if (!parent) break
-    chain.unshift({ id: current, name: parent.name })
+    chain.unshift({ id: current, name: parent.name, kind: 'folder', section: 'mine' })
     current = parent.parents[0]
   }
   return chain
@@ -149,20 +189,62 @@ async function breadcrumbOf(token: string, folderId: string): Promise<DriveFolde
 export interface DriveListing {
   /** 現在のフォルダ(根は null) */
   folder: DriveFolderEntry | null
-  /** 根から現在のフォルダまでの名前列(パンクリンク) */
+  /** 根から現在の位置までの名前列(パンクリンク) */
   path: DriveFolderEntry[]
-  /** 子フォルダ(名前順。シートより先に並べる = 場所をたどれるようにする) */
-  folders: DriveFolderEntry[]
-  /** スプレッドシート(更新日時新しい順。親フォルダのパスを写す) */
-  files: DriveFileEntry[]
-  /** Drive 側に次のページがある(フォルダ・シートのどちらか) */
+  /** 群ごとの一覧(根: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群) */
+  groups: DriveGroup[]
+  /** Drive 側に次のページがある(どれかの群が上位のみ = 絞り込みの案内用) */
   truncated: boolean
 }
 
+/** Drive の一覧の fields(シート/フォルダ)。親の id を載せる = 群分けとパス組み立てに必要。 */
+const SHEET_FIELDS = 'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,parents)'
+const FOLDER_FIELDS = 'nextPageToken,files(id,name,parents)'
+
+/** シートの行を画面の候補に直す(親の名前を引き、群を決める)。 */
+async function sheetEntries(
+  token: string,
+  rows: DriveRaw[],
+  driveIds: Set<string>,
+  sectionOf: (parents: string[]) => DriveEntrySection,
+): Promise<DriveFileEntry[]> {
+  const parentIds = rows.flatMap((f) => (f.parents ?? []).filter(isSafeDriveId))
+  const info = parentIds.length ? await folderInfoMap(token, parentIds) : new Map<string, DriveParentInfo>()
+  return rows
+    .filter((f) => isSafeDriveId(f.id) && f.mimeType === SPREADSHEET_MIME)
+    .map((f) => {
+      const parents = (f.parents ?? []).filter(isSafeDriveId)
+      return {
+        id: f.id as string,
+        name: driveName(f),
+        modifiedTime: typeof f.modifiedTime === 'string' ? f.modifiedTime : null,
+        webViewLink: typeof f.webViewLink === 'string' ? f.webViewLink : null,
+        folderPath: folderPathOf(parents, info),
+        section: sectionOf(parents),
+      }
+    })
+}
+
+/** フォルダの行を画面の候補に直す(`driveEntrySection` が null の行 = 深い階層なので落とす)。 */
+function folderEntries(rows: DriveRaw[], listedIds: Set<string>, driveIds: Set<string>): DriveFolderEntry[] {
+  const out: DriveFolderEntry[] = []
+  for (const f of rows) {
+    if (!isSafeDriveId(f.id)) continue
+    const section = driveEntrySection((f.parents ?? []).filter(isSafeDriveId), listedIds, driveIds)
+    if (section === null) continue
+    out.push({ id: f.id as string, name: driveName(f), kind: 'folder', section })
+  }
+  return out
+}
+
 /**
- * 1フォルダの中の一覧(`folderId` 未指定 = そのユーザが見える全体)。
- * シートの `folderPath` は同名のシートを見分けるために使う(実運用で「チケット」同名が多数あった)。
- * `token` は**ユーザの Drive トークン**(サービスアカウントのトークンで読まない = 漏れ防止)。
+ * ファイルブラウザの一覧。
+ * - `folderId` 未指定 = **根**: ユーザのマイドライブの直下(`'root' in parents`)/ このユーザに共有されている
+ *   項目(`'me' in permissions`)/ 共有ドライブ(`drives.list`)の3群。Drive の `files.list` は親の条件を
+ *   付けないと**すべての階層**を返す(実測で深い階層のフォルダが先頭に来た)ので、根は親の形で群を分ける。
+ * - `folderId` を渡すと**そのフォルダ(または共有ドライブ)の中**だけ(`'<id>' in parents`)。
+ * - シートの `folderPath` は同名のシートを見分けるために使う(実運用で「チケット」同名が多数あった)。
+ * - `token` は**ユーザの Drive トークン**(サービスアカウントのトークンで読まない = 漏れ防止)。
  */
 export async function listDriveEntries(
   token: string,
@@ -170,63 +252,119 @@ export async function listDriveEntries(
 ): Promise<DriveListing> {
   const folderId = isSafeDriveId(opts.folderId) ? opts.folderId : undefined
 
-  const folderList = await driveGet(
-    token,
-    new URLSearchParams({
-      ...sharedDriveParams(),
-      q: driveFolderQuery(opts.search, folderId),
-      orderBy: 'name asc',
-      // 根のとき: Drive の files.list は親の条件が無いと**すべての階層のフォルダ**を返す(実測で
-      // 深い階層のフォルダが先頭に来た)。よって広く引いてから**最上位だけ**残す(DRIVE_FOLDER_SCAN_MAX)。
-      pageSize: String(folderId ? DRIVE_LIST_MAX : DRIVE_FOLDER_SCAN_MAX),
-      fields: 'nextPageToken,files(id,name,parents)',
-    }),
+  if (folderId) {
+    const drives = await sharedDriveList(token)
+    const driveIds = new Set(drives.map((d) => d.id))
+    const insideDrive = driveIds.has(folderId)
+    const folderList = await driveGet(
+      token,
+      new URLSearchParams({
+        ...sharedDriveParams(),
+        q: driveFolderQuery(opts.search, folderId),
+        orderBy: 'name asc',
+        pageSize: String(DRIVE_LIST_MAX),
+        fields: FOLDER_FIELDS,
+      }),
+    )
+    const sheetList = await driveGet(
+      token,
+      new URLSearchParams({
+        ...sharedDriveParams(),
+        q: driveSheetQuery(opts.search, folderId),
+        orderBy: 'modifiedTime desc',
+        pageSize: String(DRIVE_LIST_MAX),
+        fields: SHEET_FIELDS,
+      }),
+    )
+    // 中に入ったとき: 群分けしない(親 = 当前位置なのですべて同じ場所)。共有ドライブの中かどうかは
+    // drives.list の id で決める(ドライブ名は breadcrumb に載る)。
+    const folders = folderList.files
+      .filter((f) => isSafeDriveId(f.id))
+      .map((f): DriveFolderEntry => ({
+        id: f.id as string,
+        name: driveName(f),
+        kind: 'folder',
+        section: insideDrive ? 'drive' : 'mine',
+      }))
+    const files = await sheetEntries(token, sheetList.files, driveIds, () => (insideDrive ? 'drive' : 'mine'))
+    const path = await breadcrumbOf(token, folderId, drives)
+    return {
+      folder:
+        path.length > 0
+          ? (path[path.length - 1] as DriveFolderEntry)
+          : { id: folderId, name: '(このフォルダは読めません)', kind: 'folder', section: 'shared' },
+      path,
+      groups: [{ label: '', section: insideDrive ? 'drive' : 'mine', folders, files }],
+      truncated: Boolean(folderList.nextPageToken || sheetList.nextPageToken),
+    }
+  }
+
+  // 根: 3群。`'me' in permissions` / `'me' in sharers` は Drive API v3 が 400 Invalid Value で拒否する(実測)ので、
+  // 共有の最上位は「親の条件なしの広い一覧」から親の形で判定する(`driveEntrySection`)。
+  // GET は4本(マイドライブ直下のフォルダ/シート + 全階層スキャンのフォルダ/シート)+ drives.list(共有ドライブ名)。
+  const drives = await sharedDriveList(token)
+  const driveIds = new Set(drives.map((d) => d.id))
+  const [mineFolders, mineSheets, scanFolders, scanSheets] = await Promise.all([
+    driveGet(token, new URLSearchParams({ ...sharedDriveParams(), q: driveMyRootFolderQuery(opts.search), orderBy: 'name asc', pageSize: String(DRIVE_LIST_MAX), fields: FOLDER_FIELDS })),
+    driveGet(token, new URLSearchParams({ ...sharedDriveParams(), q: driveMyRootSheetQuery(opts.search), orderBy: 'modifiedTime desc', pageSize: String(DRIVE_LIST_MAX), fields: SHEET_FIELDS })),
+    driveGet(token, new URLSearchParams({ ...sharedDriveParams(), q: driveScanFolderQuery(opts.search), orderBy: 'name asc', pageSize: String(DRIVE_FOLDER_SCAN_MAX), fields: FOLDER_FIELDS })),
+    driveGet(token, new URLSearchParams({ ...sharedDriveParams(), q: driveScanSheetQuery(opts.search), orderBy: 'modifiedTime desc', pageSize: String(DRIVE_SHEET_SCAN_MAX), fields: SHEET_FIELDS })),
+  ])
+
+  // 親が「この一覧の中のフォルダ」にある項目は深い階層 = 出さない(driveEntrySection が null を返す)。
+  // 共有部分の最上位(親がスキャン範囲外の所有者のフォルダ)だけ共有群に出る。
+  const listedIds = new Set([
+    ...mineFolders.files.map((f) => f.id as string),
+    ...scanFolders.files.map((f) => f.id as string),
+    ...driveIds,
+  ])
+  const scanFolderRows = folderEntries(scanFolders.files, listedIds, driveIds)
+  const rootFolderRows = folderEntries(mineFolders.files, listedIds, driveIds)
+  const mineFolderRows: DriveFolderEntry[] = []
+  const driveFolderRows: DriveFolderEntry[] = []
+  const sharedFolderRows: DriveFolderEntry[] = []
+  const shownFolderIds = new Set<string>()
+  for (const row of [...rootFolderRows, ...scanFolderRows]) {
+    if (shownFolderIds.has(row.id)) continue
+    shownFolderIds.add(row.id)
+    if (row.section === 'drive') driveFolderRows.push(row)
+    else if (row.section === 'shared') sharedFolderRows.push(row)
+    else mineFolderRows.push(row)
+  }
+
+  const rootSheetRows = await sheetEntries(token, mineSheets.files, driveIds, () => 'mine')
+  const scanSheetRows = await sheetEntries(token, scanSheets.files, driveIds, (parents) =>
+    driveEntrySection(parents, shownFolderIds, driveIds) ?? 'shared',
   )
-  const sheetList = await driveGet(
-    token,
-    new URLSearchParams({
-      ...sharedDriveParams(),
-      q: driveSheetQuery(opts.search, folderId),
-      orderBy: 'modifiedTime desc',
-      pageSize: String(DRIVE_LIST_MAX),
-      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,parents)',
-    }),
-  )
+  const mineSheetRows: DriveFileEntry[] = []
+  const driveSheetRows: DriveFileEntry[] = []
+  const sharedSheetRows: DriveFileEntry[] = []
+  const shownFileIds = new Set<string>()
+  for (const row of [...rootSheetRows, ...scanSheetRows]) {
+    if (shownFileIds.has(row.id)) continue
+    shownFileIds.add(row.id)
+    if (row.section === 'drive') driveSheetRows.push(row)
+    else if (row.section === 'shared') sharedSheetRows.push(row)
+    else mineSheetRows.push(row)
+  }
 
-  // 根(検索なし)= 最上位のフォルダだけ。フォルダの中 or 検索語があるときは Drive が返した並びをそのまま使う
-  // (Drive の名前検索は階層を横断して効く = 深い場所のフォルダも検索で出せる)
-  const folderRows: { id: string; name: string; parents?: string[] }[] = folderList.files
-    .filter((f) => isSafeDriveId(f.id))
-    .map((f) => ({ id: f.id as string, name: driveName(f), parents: f.parents }))
-  const atRoot = folderId === undefined && !sanitizeDriveSearch(opts.search)
-  const folders: DriveFolderEntry[] = atRoot ? topLevelFolderEntries(folderRows) : folderRows
+  // 共有ドライブ名(drives.list)はドライブ行として出す。drives.list が読めない環境では
+  // 直下のフォルダ(driveFolderRows)が共有ドライブの入口になる。
+  const driveRows: DriveFolderEntry[] = [...drives]
+  for (const row of driveFolderRows) if (!driveRows.some((d) => d.id === row.id)) driveRows.push(row)
 
-  // シートの親フォルダの名前をまとめて引く(フォルダ内では親 = 現在のフォルダなので 1回の batch で済む)
-  const parentIds = sheetList.files.flatMap((f) => (f.parents ?? []).filter(isSafeDriveId))
-  const info = parentIds.length ? await folderInfoMap(token, parentIds) : new Map<string, DriveParentInfo>()
-
-  const files: DriveFileEntry[] = sheetList.files
-    .filter((f) => isSafeDriveId(f.id) && f.mimeType === SPREADSHEET_MIME)
-    .map((f) => ({
-      id: f.id as string,
-      name: driveName(f),
-      modifiedTime: typeof f.modifiedTime === 'string' ? f.modifiedTime : null,
-      webViewLink: typeof f.webViewLink === 'string' ? f.webViewLink : null,
-      folderPath: folderPathOf((f.parents ?? []).filter(isSafeDriveId), info),
-    }))
-
-  const path = folderId ? await breadcrumbOf(token, folderId) : []
-  const folder = folderId
-    ? path.length > 0
-      ? path[path.length - 1] as DriveFolderEntry
-      : { id: folderId, name: '(このフォルダは読めません)' }
-    : null
+  const groups: DriveGroup[] = [
+    { label: 'マイドライブ(直下)', section: 'mine', folders: mineFolderRows, files: mineSheetRows },
+    { label: '共有されている項目', section: 'shared', folders: sharedFolderRows, files: sharedSheetRows },
+    { label: '共有ドライブ', section: 'drive', folders: driveRows, files: driveSheetRows },
+  ]
 
   return {
-    folder,
-    path,
-    folders,
-    files,
-    truncated: Boolean(folderList.nextPageToken || sheetList.nextPageToken),
+    folder: null,
+    path: [],
+    groups: groups.filter((g) => g.folders.length > 0 || g.files.length > 0),
+    truncated: Boolean(
+      mineFolders.nextPageToken || mineSheets.nextPageToken || scanFolders.nextPageToken || scanSheets.nextPageToken,
+    ),
   }
 }

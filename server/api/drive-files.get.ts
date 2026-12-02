@@ -5,8 +5,9 @@ import { userDriveToken } from '../utils/googleUser'
 
 /**
  * `/sync` のファイルブラウザの一覧(**ログイン中のユーザの Google 権限**で読む)。
- * そのユーザが Drive で見ている**フォルダ(名前順)+ スプレッドシート(更新日時新しい順)**を
- * 上位 50件ずつ返す。`folder=<id>` でそのフォルダの中に入る(パンクリンク)。
+ * 根は3群: マイドライブの直下 / このユーザに共有されている項目 / 共有ドライブ(`drives.list`)。
+ * `folder=<id>` でそのフォルダ(または共有ドライブ)の中に入る(パンクリンク)。群の中は
+ * フォルダ(名前順)+ スプレッドシート(更新日時新しい順)の上位 50件。
  *
  * 権限の理由: サービスアカウントのトークンで一覧を作ると、共有されているファイルすべてが候補に出て
  * 一般ユーザに公開していないシートまで選べてしまう(= データの漏れ)。ユーザのトークンなら
@@ -29,8 +30,7 @@ export default defineEventHandler(async (event): Promise<DriveFileListResponse> 
     search: term,
     folder: null,
     path: [],
-    folders: [],
-    files: [],
+    groups: [],
     truncated: false,
   }
 
@@ -38,7 +38,7 @@ export default defineEventHandler(async (event): Promise<DriveFileListResponse> 
   if (!token) {
     return {
       ...base,
-      error: 'このログインは Google の Drive のファイル情報を読める権限を持っていません(Google でログインし直してください。ログイン時の scope 要求は /api/auth/login が行い、Google Cloud の OAuth 同意画面に drive.metadata.readonly が必要です)',
+      error: 'このログインは Google の Drive のファイル一覧を読める権限を持っていません(Google でログインし直してください。ログイン時の scope 要求は /api/auth/login が行い、Google Cloud の OAuth 同意画面に drive.readonly が必要です)',
     }
   }
 

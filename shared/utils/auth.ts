@@ -32,18 +32,22 @@ export function isSafeLocalPath(p: unknown): p is string {
 
 /** URL / UI に載せる固定エラーコード。内部メッセージは画面に露出しない。 */
 /**
- * Google OAuth で要求する scope。**Drive のメタデータの読み取り**(`drive.metadata.readonly`)。
+ * Google OAuth で要求する scope。**Drive の読み取り(内容はダウンロードしない)**(`drive.readonly`)。
  * `/sync` のファイルブラウザの一覧はログインユーザの Drive 権限で読む(`server/utils/googleUser.ts`)が、
- * 必要なのは**ファイルの情報(名前・場所・更新日時・リンク)だけ**で、シートの中身は読みません
- * (取り込み・書き戻しはサービスアカウントが読む)。よって最小の scope を要求する:
- * - `drive.metadata.readonly` = 「See information about your Google Drive files」(内容を読めない)
- * - `drive.readonly` は「See and download all your Google Drive files」で広い(内容をダウンロードできる)
+ * アプリが読むのは**ファイルの情報(名前・場所・更新日時・リンク)と共有ドライブの名前だけ**で、
+ * シートの中身は読みません(取り込み・書き戻しはサービスアカウントが読む)。
+ * scope を選んだ理由(実測):
+ * - `drive.readonly` = 「See and download all your Google Drive files」。`drives.list`(**共有ドライブの名前と
+ *   直下を出す**ために必要)が読める。ユーザのフロー(マイドライブのトップ → 共有されているフォルダをたどる)
+ *   に必要なのでこれを使う。アプリは中身を取得しない。
+ * - `drive.metadata.readonly` は「See information about your Google Drive files」で狭いが、`drives.list` が
+ *   読めない = 共有ドライブが根の一覧に出ない(共有ドライブ経由の PTA ファイルに階層でたどれない)。
  * - `drive.item.readonly` は Drive API v3 が受け付けない discovery に無い scope なので使えない(実測: discovery の scope 一覧に無い)
  * Supabase の provider 既定(email/profile)に GoTrue は要求した scopes を追加する(実測: authorize の URL が
  * `scope=email+profile+…`)のでダッシュボードの scope 編集は不要。Google Cloud の OAuth 同意画面(Data Access
- * の Scopes)にこの scope を追加し、scope 追加は検証の再申請が必要。
+ * の Scopes)にこの scope を追加し、scope 追加は検証の再申請が必要(sensitive scope)。
  */
-export const GOOGLE_OAUTH_SCOPES = 'https://www.googleapis.com/auth/drive.metadata.readonly'
+export const GOOGLE_OAUTH_SCOPES = 'https://www.googleapis.com/auth/drive.readonly'
 
 export const AUTH_ERROR_CODES = [
   'access_denied',

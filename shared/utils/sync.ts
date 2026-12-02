@@ -170,6 +170,39 @@ export function driveFolderQuery(raw: unknown, folderId?: unknown): string {
   ])
 }
 
+/**
+ * 根の画面の群のクエリ(**ユーザのマイドライブの直下**だけ)。
+ * Drive の `files.list` に親の条件を付けないとすべての階層を返すので、階層の入口は `'root' in parents` を使う。
+ */
+export function driveMyRootFolderQuery(raw: unknown): string {
+  return driveConditions([`mimeType = '${DRIVE_FOLDER_MIME}'`, `'root' in parents`, nameCondition(raw)])
+}
+
+export function driveMyRootSheetQuery(raw: unknown): string {
+  return driveConditions([`mimeType = '${SPREADSHEET_MIME}'`, `'root' in parents`, nameCondition(raw)])
+}
+
+/**
+ * 根の画面で「共有されている項目 / 共有ドライブの直下」を探すための**親の条件なし**の一覧。
+ * `'me' in permissions` / `'me' in sharers` は Drive API v3 が **400 Invalid Value** で拒否する(実測:
+ * サービスアカウントのトークンで 400)ので使えない。代わりに全階層を広く引いて、
+ * `driveEntrySection` が親の形で共有の最上位を判定する(親が一覧に無いフォルダ = 所有者の共有外の階層)。
+ * 検索語を付けたときは Drive の名前検索が階層を横断して効く = 深い場所のファイルも出せる。
+ */
+export function driveScanFolderQuery(raw: unknown): string {
+  return driveConditions([`mimeType = '${DRIVE_FOLDER_MIME}'`, nameCondition(raw)])
+}
+
+export function driveScanSheetQuery(raw: unknown): string {
+  return driveConditions([`mimeType = '${SPREADSHEET_MIME}'`, nameCondition(raw)])
+}
+
+/** 名前の部分一致の条件(空の検索語は条件から落とす)。 */
+function nameCondition(raw: unknown): string {
+  const term = sanitizeDriveSearch(raw)
+  return term ? `name contains '${term}'` : ''
+}
+
 /** 画面に出す場所のラベルで残す段数(根側の名前は共通なので情報価値が低い)。 */
 export const DRIVE_PATH_LABEL_KEEP = 2
 
@@ -500,15 +533,30 @@ export interface DriveFileEntry {
    * 共有直下(親が無い/読めない)は null = 画面は「(フォルダ直下)」と出す。
    */
   folderPath: string | null
+  /** 根の画面の群(フォルダと同じ分け方)。フォルダの中に入ったときは 'mine'。 */
+  section: DriveEntrySection
 }
 
-/** ファイルブラウザのフォルダ候補(タップでそのフォルダの中に入る)。 */
+/** ファイルブラウザの1項目の种类(フォルダ / 共有ドライブ)。 */
+export type DriveFolderKind = 'folder' | 'drive'
+
+/**
+ * 根の画面の群。
+ * - `mine` = ユーザのマイドライブの直下(自分のアイテム + 直下に置かれた共有項目)
+ * - `shared` = このユーザに直接共有されている項目(所有者の構造の中 = Drive の「Shared with me」)
+ * - `drive` = 共有ドライブの直下
+ */
+export type DriveEntrySection = 'mine' | 'shared' | 'drive'
+
+/** ファイルブラウザのフォルダ候補(タップでそのフォルダの中に入る)。共有ドライブも同じ形(`kind: 'drive'`)。 */
 export interface DriveFolderEntry {
   id: string
   name: string
+  kind: DriveFolderKind
+  section: DriveEntrySection
 }
 
-/** Drive の folder 行(id・名前・親)。根の画面は親を見て「最上位」だけを残す。 */
+/** Drive の folder 行(id・名前・親)。根の画面は親を見て群を決める。 */
 export interface DriveFolderRow {
   id: string
   name: string
@@ -516,23 +564,25 @@ export interface DriveFolderRow {
 }
 
 /**
- * フォルダ行から**最上位だけ**を拾う。
- * Drive の `files.list` は親の条件を付けないと**すべての階層のフォルダ**を返す(実測: 深い階層の
- * 識別子のような名前のフォルダが先頭に来た)。根の画面は階層をたどる入口にしますので最上位だけ出す:
- * - マイドライブの直下 = 親に `root` が含まれる
- * - 共有ドライブの直下 = 親の id がこの一覧の中のフォルダに無い(共有ドライブの root はフォルダとして現れない)
- * 親が一覧に無いフォルダ(スキャン上限を超えた階層)は最上位として扱う(見落とさないための宽松的側)。
+ * 1項目の親から、根の画面の**どの群に出すか**決める(`null` = 出さない = 深い階層)。
+ * Drive の `files.list` は親の条件を付けないとすべての階層を返す(実測で深い階層のフォルダが先頭に来た)ため、
+ * 階層の入口は親の形で決める:
+ * - 親に `root` がある → マイドライブの直下(`mine`)
+ * - 親に共有ドライブの id がある → そのドライブの直下(`drive`)
+ * - 親が「この一覧の中のフォルダ」にある → 深い階層なので出さない(`null`)
+ * - それ以外(親がこの一覧に無い = 所有者の共有されていない階層の下) → 共有されている項目(`shared`)
+ *   実測: サービスアカウントに共有されたフォルダの親は「共有されたフォルダ自身」で、それより上は共有外
+ *   = 共有部分の**最上位**だけがこの群に出る(ユーザBが共有したフォルダAが根に見える = 期待の動き)
  */
-export function topLevelFolderEntries(rows: DriveFolderRow[]): DriveFolderEntry[] {
-  const listed = new Set(rows.map((r) => r.id))
-  return rows
-    .filter((r) => {
-      const parents = r.parents ?? []
-      if (parents.length === 0) return true
-      if (parents.includes('root')) return true
-      return !parents.some((p) => listed.has(p))
-    })
-    .map((r) => ({ id: r.id, name: r.name }))
+export function driveEntrySection(
+  parents: string[],
+  listedIds: Set<string>,
+  driveIds: Set<string>,
+): DriveEntrySection | null {
+  if (parents.includes('root')) return 'mine'
+  if (parents.some((p) => driveIds.has(p))) return 'drive'
+  if (parents.some((p) => listedIds.has(p))) return null
+  return 'shared'
 }
 
 /**
@@ -550,13 +600,22 @@ export interface DriveFileListResponse {
   search: string
   /** 現在のフォルダ(根は空)。画面のパンクリンクに使う */
   folder: DriveFolderEntry | null
-  /** 根から現在のフォルダまでの名前列(パンクリンク) */
+  /** 根から現在のフォルダまでの名前列(パンクリンク。共有ドライブの直下なら `kind: 'drive'`) */
   path: DriveFolderEntry[]
-  /** 子フォルダ(先に並べる = 場所をたどれるようにする) */
-  folders: DriveFolderEntry[]
-  files: DriveFileEntry[]
+  /** 群ごとの一覧(根: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: サブフォルダのみ) */
+  groups: DriveGroup[]
   /** Drive 側に次のページがある(画面は上位 N件だけ受け取る = 絞り込みの案内用) */
   truncated: boolean
+}
+
+/** 画面の一覧の1群(見出し + フォルダ + シート)。空の群は出さない。 */
+export interface DriveGroup {
+  /** 群のラベル(画面はそのまま出す) */
+  label: string
+  /** 群の種別 */
+  section: DriveEntrySection
+  folders: DriveFolderEntry[]
+  files: DriveFileEntry[]
 }
 
 /** /api/sheet-names の応答(選んだシートのワークシート名の一覧。失敗は ok:false)。 */

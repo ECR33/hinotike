@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  driveEntrySection,
   driveFolderQuery,
+  driveMyRootFolderQuery,
+  driveMyRootSheetQuery,
   drivePathLabel,
+  driveScanFolderQuery,
+  driveScanSheetQuery,
   driveSheetQuery,
   isSafeDriveId,
   sanitizeDriveSearch,
   sheetAccessReasonOf,
   spreadsheetIdFrom,
-  topLevelFolderEntries,
 } from '../../shared/utils/sync'
 
 describe('sanitizeDriveSearch(Drive の検索語の正規化)', () => {
@@ -82,24 +86,53 @@ describe('drivePathLabel(候補行に出す場所)', () => {
   })
 })
 
-describe('topLevelFolderEntries(根の一覧は最上位のフォルダだけ)', () => {
-  it('マイドライブの直下(parents に root)と、親が一覧に無いフォルダ(共有ドライブの直下)を残す', () => {
-    const rows = [
-      { id: 'folderRootA', name: 'ひのまつり2026', parents: ['root'] },
-      { id: 'sharedTopB', name: '一般会計', parents: ['driveIdXYZ'] },
-      { id: 'deepC', name: '00fca1689112797ee8133a370592b76f', parents: ['folderRootA'] },
-      { id: 'deepD', name: '063c3544240ce6b6ec618b92161874e4', parents: ['sharedTopB'] },
-    ]
-    expect(topLevelFolderEntries(rows)).toEqual([
-      { id: 'folderRootA', name: 'ひのまつり2026' },
-      { id: 'sharedTopB', name: '一般会計' },
-    ])
+describe('driveEntrySection(根の画面の群分け)', () => {
+  const driveIds = new Set(['driveIdXYZ'])
+  const listed = new Set(['folderRootA', 'sharedTopB', 'driveIdXYZ'])
+
+  it('親に root があるものはマイドライブの直下(mine)', () => {
+    expect(driveEntrySection(['root'], listed, driveIds)).toBe('mine')
   })
 
-  it('親が不明(親の列が空)は最上位として残す(見落としを防ぐ)', () => {
-    expect(topLevelFolderEntries([{ id: 'x', name: '親が見えないフォルダ' }])).toEqual([
-      { id: 'x', name: '親が見えないフォルダ' },
-    ])
+  it('親に共有ドライブの id があるものはそのドライブの直下(drive)', () => {
+    expect(driveEntrySection(['driveIdXYZ'], listed, driveIds)).toBe('drive')
+  })
+
+  it('親が一覧の中のフォルダなら深い階層 = 出さない(null)', () => {
+    expect(driveEntrySection(['folderRootA'], listed, driveIds)).toBe(null)
+    expect(driveEntrySection(['sharedTopB'], listed, driveIds)).toBe(null)
+  })
+
+  it('親がこの一覧に無いフォルダは共有されている項目(shared = Drive の Shared with me)', () => {
+    expect(driveEntrySection(['ownerFolderNotListed'], listed, driveIds)).toBe('shared')
+  })
+
+  it('親の列が空は共有されている項目として扱う(見落としを防ぐ)', () => {
+    expect(driveEntrySection([], listed, driveIds)).toBe('shared')
+  })
+})
+
+describe('根の群の Drive クエリ(マイドライブ直下 / 共有されている項目)', () => {
+  it('マイドライブの直下は parents に root を要求する(files.list は親の条件無しだと全階層を返す)', () => {
+    expect(driveMyRootFolderQuery('')).toBe("mimeType = 'application/vnd.google-apps.folder' and 'root' in parents")
+    expect(driveMyRootSheetQuery('チケット')).toBe(
+      "mimeType = 'application/vnd.google-apps.spreadsheet' and 'root' in parents and name contains 'チケット'",
+    )
+  })
+
+  it('共有の最上位は「親の条件なしのスキャン」で探す(`me in permissions` は Drive が 400 で拒否する = 実測)', () => {
+    expect(driveScanFolderQuery('')).toBe("mimeType = 'application/vnd.google-apps.folder'")
+    expect(driveScanSheetQuery('チケット')).toBe(
+      "mimeType = 'application/vnd.google-apps.spreadsheet' and name contains 'チケット'",
+    )
+    expect(driveScanFolderQuery("x' or name contains 'y")).toBe(
+      "mimeType = 'application/vnd.google-apps.folder' and name contains 'x or name contains y'",
+    )
+  })
+
+  it('injection 用のクォートは正規化で落ちる(リテラルが閉じたまま)', () => {
+    const q = driveMyRootSheetQuery("x' or name contains 'y")
+    expect(q.match(/'/g)).toHaveLength(6)
   })
 })
 

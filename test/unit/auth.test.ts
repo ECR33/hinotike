@@ -83,12 +83,14 @@ describe('publicOrigin(Cloudflare tunnel 経由の公開 origin)', () => {
   })
 })
 
-describe('GOOGLE_OAUTH_SCOPES(ファイルブラウザが要求する最小の Drive 権限)', () => {
-  it('メタデータのみ(drive.metadata.readonly)で、内容をダウンロードできる scope は要求しない', () => {
-    expect(GOOGLE_OAUTH_SCOPES).toBe('https://www.googleapis.com/auth/drive.metadata.readonly')
-    // drive.readonly は「See and download all your Google Drive files」= ファイル内容まで読める
-    expect(GOOGLE_OAUTH_SCOPES).not.toContain('auth/drive.readonly')
+describe('GOOGLE_OAUTH_SCOPES(ファイルブラウザが要求する Drive 権限)', () => {
+  it('drive.readonly(共有ドライブの一覧 drives.list に必要)。メタデータのみでは drives.list が読めない', () => {
+    expect(GOOGLE_OAUTH_SCOPES).toBe('https://www.googleapis.com/auth/drive.readonly')
+    // メタデータのみ(drive.metadata.readonly)だと共有ドライブ名と直下が出ない = 階層でたどれない
+    expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive.metadata')
     // drive.item は Drive API v3 の scope 一覧に無い(実測: discovery の auth.oauth2.scopes に無い)ので使えない
     expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive.item')
+    // 完全一致なので書き込み scope(`drive` / `drive.file`)は含まれない(取り込み・書き戻しは SA 側)
+    expect(GOOGLE_OAUTH_SCOPES.endsWith('/drive.readonly')).toBe(true)
   })
 })
