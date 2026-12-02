@@ -28,7 +28,12 @@ html, body {
 
 .shell {
   min-height: 100vh;
-  min-height: 100dvh;
+  /* 最小 viewport(`svh` = アドレスバーが見えている状態の高さ)基準。`dvh`(動的 viewport)は
+     バーの格納/展開で変わるため、バーが展開している状態(リロード直後)では `dvh` が実際に
+     見える高さより大きく、min-height が viewport を越えて縦スクロールの種になる
+     (実測の報告: リロードでスクロール、QRスキャンから戻ると出ない = バーの展開状態の差)。
+     `svh` なら min-height がスクロールを作らず、内容高だけの判断になる */
+  min-height: 100svh;
 }
 
 .page {
@@ -41,11 +46,26 @@ html, body {
   padding: 16px 16px calc(80px + env(safe-area-inset-bottom));
 }
 
+/* カード内の段落の余白を絞る。UA 既定の 1em(上下)は画面高を押し上げて、短いウィンドウで
+   viewport を超える原因になった(実測: トップ画面の高さ 343px)。上下 6px + 先頭/末尾 0 */
+.card p {
+  margin: 6px 0;
+}
+
+.card p:first-child {
+  margin-top: 0;
+}
+
+.card p:last-child {
+  margin-bottom: 0;
+}
+
 .card {
   background: var(--panel);
   border-radius: 12px;
-  padding: 16px;
-  margin-bottom: 16px;
+  padding: 14px;
+  /* カード間の余白を絞る(上の h1 と同じ理由 = 内容高を viewport に収める) */
+  margin-bottom: 12px;
 }
 
 .btn {
@@ -108,14 +128,15 @@ html, body {
   box-sizing: border-box;
 }
 
-h1 { font-size: 22px; margin: 12px 0; }
+/* 見出しの余白を絞る(短いウィンドウで内容高が viewport を超えないように)。 */
+h1 { font-size: 22px; margin: 6px 0; }
 h2 { font-size: 18px; margin: 12px 0 8px; }
 .muted { color: var(--muted); font-size: 14px; }
 .error { color: var(--danger); font-size: 14px; }
 
 /* 説明の折りたたみ(共通)。本体のコンテンツを先にし、説明は縦の場所を取らない */
 .notes {
-  margin: 0 0 16px;
+  margin: 0 0 12px;
   border: 1px solid #223049;
   border-radius: 8px;
   padding: 6px 10px;

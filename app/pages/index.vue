@@ -45,7 +45,6 @@ const supabaseConfigured = Boolean(config.public?.supabase?.url && config.public
         <!-- 素の a href の意味は保つ(GoogleLoginButton が preventDefault+location.href でサーバーリダイレクトへ):
              SPAルーティングを通さず OAuth に進む。クリック後スピナーで進行中を示す -->
         <GoogleLoginButton :href="loginHref" />
-        <p class="muted">QR読み取りには Google認証 + usersテーブルへの事前登録が必要です。</p>
         <p v-if="!supabaseConfigured" class="error">
           .env に Supabase の URL / key を設定してください。
         </p>
@@ -58,7 +57,7 @@ const supabaseConfigured = Boolean(config.public?.supabase?.url && config.public
       <summary>このアプリについて</summary>
       <p class="muted">
         QRコードを読み取り、Supabase（Google Spreadsheet からインポートしたデータ）を
-        照会して結果を表示します。トップページは認証不要です。
+        照会して結果を表示します。トップページは認証不要、QR読み取りには Google認証 + usersテーブルへの事前登録が必要です。
       </p>
     </details>
   </div>
