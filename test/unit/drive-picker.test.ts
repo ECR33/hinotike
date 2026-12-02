@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  driveChildrenOf,
   driveEntrySection,
   driveFolderQuery,
   driveMyRootFolderQuery,
@@ -83,6 +84,19 @@ describe('drivePathLabel(候補行に出す場所)', () => {
     expect(drivePathLabel('親のみ')).toBe('親のみ')
     expect(drivePathLabel(null)).toBe('')
     expect(drivePathLabel('')).toBe('')
+  })
+})
+
+describe('driveChildrenOf(親の条件が利かないときのフォールバック)', () => {
+  const rows = [
+    { id: 'a', name: 'チケット配布キット', parents: ['folderA'] },
+    { id: 'b', name: '別の場所のシート', parents: ['folderOther'] },
+    { id: 'c', name: 'マイドライブ直下', parents: ['root'] },
+    { id: 'd', name: '親が読めないシート', parents: [] },
+  ]
+  it('parents にそのフォルダの id を含む行だけ残す', () => {
+    expect(driveChildrenOf(rows, 'folderA')).toEqual([rows[0]])
+    expect(driveChildrenOf(rows, 'root')).toEqual([rows[2]])
   })
 })
 

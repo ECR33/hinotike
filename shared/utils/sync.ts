@@ -564,6 +564,16 @@ export interface DriveFolderRow {
 }
 
 /**
+ * スキャンした行から**そのフォルダの子**だけを絞る。
+ * 親の条件(`'<id>' in parents`)が Drive 側で利かない状況(共有の設定/共有ドライブで `driveId` が
+ * 必要なケース)では 0件になることがある(実測: 名前検索では中身が出るのにフォルダを開くと空)。
+ * そのフォールバックとして、親の列を見て子を絞る。
+ */
+export function driveChildrenOf<T extends { parents?: string[] }>(rows: T[], folderId: string): T[] {
+  return rows.filter((r) => (r.parents ?? []).includes(folderId))
+}
+
+/**
  * 1項目の親から、根の画面の**どの群に出すか**決める(`null` = 出さない = 深い階層)。
  * Drive の `files.list` は親の条件を付けないとすべての階層を返す(実測で深い階層のフォルダが先頭に来た)ため、
  * 階層の入口は親の形で決める:

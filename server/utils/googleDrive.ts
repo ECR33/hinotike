@@ -21,6 +21,7 @@
  */
 
 import {
+  driveChildrenOf,
   driveEntrySection,
   driveFolderQuery,
   driveMyRootFolderQuery,
@@ -201,6 +202,27 @@ export interface DriveListing {
 const SHEET_FIELDS = 'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,parents)'
 const FOLDER_FIELDS = 'nextPageToken,files(id,name,parents)'
 
+/**
+ * そのフォルダが**共有ドライブの中**かどうかのドライブ id を引く(`drives.list` の id と親の列で照合)。
+ * `files.list` の親の条件は My Drive 側を見て、共有ドライブの項目は `driveId` を指定しないと
+ * 出てこないことがあるため(実測の注意点)、親/祖親の id を共有ドライブの id と照合する。
+ * 読めない親は undefined(= 親の条件のクエリ + スキャンのフォールバックで拾う)。
+ */
+async function driveIdOf(token: string, folderId: string, driveIds: Set<string>): Promise<string | undefined> {
+  if (driveIds.size === 0) return undefined
+  const info = await folderInfoMap(token, [folderId])
+  let current: string | undefined = folderId
+  const seen = new Set<string>()
+  while (isSafeDriveId(current) && !seen.has(current)) {
+    seen.add(current)
+    const hit = info.get(current)
+    if (!hit) return undefined
+    for (const p of hit.parents) if (driveIds.has(p)) return p
+    current = hit.parents[0]
+  }
+  return undefined
+}
+
 /** シートの行を画面の候補に直す(親の名前を引き、群を決める)。 */
 async function sheetEntries(
   token: string,
@@ -256,26 +278,51 @@ export async function listDriveEntries(
     const drives = await sharedDriveList(token)
     const driveIds = new Set(drives.map((d) => d.id))
     const insideDrive = driveIds.has(folderId)
-    const folderList = await driveGet(
+    // そのフォルダが共有ドライブの中なら `driveId` を付ける(実測の注意点: 親の条件だけのクエリは
+    // My Drive 側を見て、共有ドライブの項目は `driveId` を指定しないと出てこないことがある)。
+    const driveId = insideDrive ? folderId : await driveIdOf(token, folderId, driveIds)
+    const baseParams: Record<string, string> = { ...sharedDriveParams(), ...(driveId ? { driveId } : {}) }
+    let folderList = await driveGet(
       token,
       new URLSearchParams({
-        ...sharedDriveParams(),
+        ...baseParams,
         q: driveFolderQuery(opts.search, folderId),
         orderBy: 'name asc',
         pageSize: String(DRIVE_LIST_MAX),
         fields: FOLDER_FIELDS,
       }),
     )
-    const sheetList = await driveGet(
+    let sheetList = await driveGet(
       token,
       new URLSearchParams({
-        ...sharedDriveParams(),
+        ...baseParams,
         q: driveSheetQuery(opts.search, folderId),
         orderBy: 'modifiedTime desc',
         pageSize: String(DRIVE_LIST_MAX),
         fields: SHEET_FIELDS,
       }),
     )
+    // 親の条件(`'<id>' in parents`)が 0件でも、名前検索では中身が見えることがある(実測のユーザ報告)。
+    // = Drive 側が親フィルタを利かせない状況(共有の設定/共有ドライブ)がある。そのときは
+    // 親の条件なしのスキャンから `parents` にその id を含む項目を絞り込む(中身は必ず出るようにする)。
+    if (folderList.files.length === 0 && sheetList.files.length === 0) {
+      const scanFolders = await driveGet(
+        token,
+        new URLSearchParams({ ...baseParams, q: driveScanFolderQuery(opts.search), orderBy: 'name asc', pageSize: String(DRIVE_FOLDER_SCAN_MAX), fields: FOLDER_FIELDS }),
+      )
+      const scanSheets = await driveGet(
+        token,
+        new URLSearchParams({ ...baseParams, q: driveScanSheetQuery(opts.search), orderBy: 'modifiedTime desc', pageSize: String(DRIVE_SHEET_SCAN_MAX), fields: SHEET_FIELDS }),
+      )
+      folderList = {
+        files: driveChildrenOf(scanFolders.files, folderId),
+        nextPageToken: scanFolders.nextPageToken,
+      }
+      sheetList = {
+        files: driveChildrenOf(scanSheets.files, folderId),
+        nextPageToken: scanSheets.nextPageToken,
+      }
+    }
     // 中に入ったとき: 群分けしない(親 = 当前位置なのですべて同じ場所)。共有ドライブの中かどうかは
     // drives.list の id で決める(ドライブ名は breadcrumb に載る)。
     const folders = folderList.files
