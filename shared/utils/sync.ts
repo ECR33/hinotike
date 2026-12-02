@@ -123,6 +123,14 @@ export const DRIVE_SEARCH_MAX_LENGTH = 60
 /** スプレッドシートの Drive の mimeType(ファイル一覧の絞り込みの根)。 */
 export const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet'
 
+/** フォルダの Drive の mimeType(ファイルブラウザの「フォルダをたどる」の根)。 */
+export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder'
+
+/** Drive の ID の形(シートもフォルダも同じ文字クラス。`q` にリテラルで載せるので検証する)。 */
+export function isSafeDriveId(raw: unknown): raw is string {
+  return typeof raw === 'string' && SPREADSHEET_ID_RE.test(raw)
+}
+
 /**
  * Drive の `q` に載せる検索語を正規化する。
  * Drive のクエリ文法は `'…'` のリテラルなので、クォート・バックスラッシュ・制御文字を
@@ -134,16 +142,48 @@ export function sanitizeDriveSearch(raw: unknown): string {
   return raw.replace(/["'\\\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, DRIVE_SEARCH_MAX_LENGTH)
 }
 
+/** 絞り込みの条件をつなぐ(`and` の列)。空の項目は落とす(構文エラーを防ぐ)。 */
+function driveConditions(conds: string[]): string {
+  return conds.filter(Boolean).join(' and ')
+}
+
 /**
  * サービスアカウントが読めるスプレッドシートの一覧の Drive クエリ(ファイルブラウザの一覧の根)。
- * 検索語が空は「スプレッドシートすべて」(並び順は呼び出し側が orderBy で足す)。
+ * `folderId` を渡すと**そのフォルダの中**だけ(`'<id>' in parents`)。未指定は全体。
  * Drive は**サービスアカウントに共有されたファイルしか返さない** = この一覧は
  * 「このアプリが読み書きできるシート」の一覧そのものになる(読めないシートは候補に出ない)。
  */
-export function driveSheetQuery(raw: unknown): string {
-  const term = sanitizeDriveSearch(raw)
-  const base = `mimeType = '${SPREADSHEET_MIME}'`
-  return term ? `${base} and name contains '${term}'` : base
+export function driveSheetQuery(raw: unknown, folderId?: unknown): string {
+  return driveConditions([
+    `mimeType = '${SPREADSHEET_MIME}'`,
+    isSafeDriveId(folderId) ? `'${folderId}' in parents` : '',
+    sanitizeDriveSearch(raw) ? `name contains '${sanitizeDriveSearch(raw)}'` : '',
+  ])
+}
+
+/** フォルダの一覧の Drive クエリ(`folderId` の中は子フォルダのみ)。同名のシートを場所で見分けるために使う。 */
+export function driveFolderQuery(raw: unknown, folderId?: unknown): string {
+  return driveConditions([
+    `mimeType = '${DRIVE_FOLDER_MIME}'`,
+    isSafeDriveId(folderId) ? `'${folderId}' in parents` : '',
+    sanitizeDriveSearch(raw) ? `name contains '${sanitizeDriveSearch(raw)}'` : '',
+  ])
+}
+
+/** 画面に出す場所のラベルで残す段数(根側の名前は共通なので情報価値が低い)。 */
+export const DRIVE_PATH_LABEL_KEEP = 2
+
+/**
+ * `folderPath`(根からの名前列)を画面向けの短い場所にする。
+ * 実運用のパスは5段以上ある(「日野学園PTAドライブ / イベント管理 / 04.ひのまつり / …」)ので、
+ * **末尾の2段**だけ残す(長いパスは候補行を縦に膨らませ、スマホで読めない)。
+ * 全体は `title` に載せる。空は ''(出さない)。
+ */
+export function drivePathLabel(folderPath: string | null, keep = DRIVE_PATH_LABEL_KEEP): string {
+  if (typeof folderPath !== 'string' || !folderPath.trim()) return ''
+  const parts = folderPath.split(' / ').filter(Boolean)
+  if (parts.length <= keep) return parts.join(' / ')
+  return `…/${parts.slice(-keep).join('/')}`
 }
 
 /** データセットの表示名(チップと UNIQUE キー用)。 */
@@ -449,20 +489,37 @@ export interface SourceConfigResponse {
 export interface DriveFileEntry {
   /** スプレッドシート ID(そのまま `spreadsheetId` に写せる) */
   id: string
-  /** Drive 上のファイル名(表示名の初期値に使う) */
+  /** Drive 上のファイル名(表示名の初期値に使う。同名のシートは `folderPath` で見分ける) */
   name: string
   /** 最終更新(ISO)。画面は JST に直して出す */
   modifiedTime: string | null
   /** ブラウザで開くリンク(選んだシートを確認する用) */
   webViewLink: string | null
+  /**
+   * 親フォルダのパス(「ひのまつり / 2026 申込」のように根からつなぐ)。
+   * 共有直下(親が無い/読めない)は null = 画面は「(フォルダ直下)」と出す。
+   */
+  folderPath: string | null
 }
 
-/** /api/drive-files の応答(サービスアカウントに共有されたシートの一覧。失敗は ok:false で API は落ちない)。 */
+/** ファイルブラウザのフォルダ候補(タップでそのフォルダの中に入る)。 */
+export interface DriveFolderEntry {
+  id: string
+  name: string
+}
+
+/** /api/drive-files の応答(共有されているフォルダ + シートの一覧。失敗は ok:false で API は落ちない)。 */
 export interface DriveFileListResponse {
   ok: boolean
   error: string | null
-  /** 実際に使った検索語(正規化後。空 = 共有されている全一覧) */
+  /** 実際に使った検索語(正規化後。空 = 現在のフォルダの全一覧) */
   search: string
+  /** 現在のフォルダ(根は空)。画面のパンクリンクに使う */
+  folder: DriveFolderEntry | null
+  /** 根から現在のフォルダまでの名前列(パンクリンク) */
+  path: DriveFolderEntry[]
+  /** 子フォルダ(先に並べる = 場所をたどれるようにする) */
+  folders: DriveFolderEntry[]
   files: DriveFileEntry[]
   /** Drive 側に次のページがある(画面は上位 N件だけ受け取る = 絞り込みの案内用) */
   truncated: boolean

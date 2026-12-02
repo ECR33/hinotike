@@ -2,11 +2,13 @@
 import { describeApiError } from '#shared/utils/apiError'
 import type { MeState } from '#shared/utils/auth'
 import {
+  drivePathLabel,
   SOURCE_NAME_MAX_LENGTH,
   spreadsheetIdFrom,
   spreadsheetIdWasParsedFromLink,
   type DriveFileEntry,
   type DriveFileListResponse,
+  type DriveFolderEntry,
   type ImportPageResponse,
   type SheetNamesResponse,
   type SourceConfigResponse,
@@ -66,12 +68,17 @@ const resolvedSpreadsheetId = computed(() => spreadsheetIdFrom(spreadsheetId.val
 /** リンクから拾ったときの案内(ID そのもののときは出さない)。 */
 const parsedFromLink = computed(() => spreadsheetIdWasParsedFromLink(spreadsheetId.value))
 
-// ── ファイルブラウザ(Drive のシート一覧から選ぶ)──────────────────
+// ── ファイルブラウザ(Drive のフォルダをたどってシートを選ぶ)──────────────────
 /** 「+ データセットを追加」が付ける仮の名前。ファイルを選ぶとこの名前をファイル名に置き換える。 */
 const AUTO_DATASET_NAME_RE = /^新しいデータセット \d+$/
 
 const browsing = ref(false)
 const driveSearch = ref('')
+/** 作業中のフォルダ(null = 共有されている全体)。 */
+const driveFolderId = ref<string | null>(null)
+/** 根から現在のフォルダまでの名前列(パンクリンク。server が返したパスを写す)。 */
+const drivePath = ref<DriveFolderEntry[]>([])
+const driveFolders = ref<DriveFolderEntry[]>([])
 const driveFiles = ref<DriveFileEntry[]>([])
 const driveNote = ref<string | null>(null)
 /** 一覧から選んだファイル(ID 欄を直接編集すると消える = 表示は現在の ID に従う)。 */
@@ -89,8 +96,9 @@ watch(resolvedSpreadsheetId, (id) => {
 })
 
 /**
- * サービスアカウントに共有されているスプレッドシートの一覧を出す(`GET /api/drive-files`)。
- * 検索語が空は全一覧(更新日時新しい順、上位 50件)。
+ * 現在のフォルダの中の一覧を出す(`GET /api/drive-files?folder=&search=`)。
+ * フォルダ(名前順)を先、シート(更新日時新しい順)を後に並べる。シートには親フォルダのパスが付く
+ * = 同名のシートが見分けられる(実運用で「チケット」の同名が多数あり、名前だけでは選べなかった)。
  * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
  */
 async function browseFiles(): Promise<void> {
@@ -99,21 +107,48 @@ async function browseFiles(): Promise<void> {
   driveNote.value = null
   try {
     const res = await $fetch<DriveFileListResponse>('/api/drive-files', {
-      query: driveSearch.value.trim() ? { search: driveSearch.value.trim() } : {},
+      query: {
+        ...(driveFolderId.value ? { folder: driveFolderId.value } : {}),
+        ...(driveSearch.value.trim() ? { search: driveSearch.value.trim() } : {}),
+      },
       headers: useRequestHeaders(['cookie']),
     })
     driveFiles.value = res.files
+    driveFolders.value = res.folders
+    drivePath.value = res.path
+    const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '全体'
     driveNote.value = res.ok
-      ? res.files.length === 0
-        ? `該当するシートがありません${res.search ? ` (検索: "${res.search}")` : ''}。シートをサービスアカウント(${serviceAccountEmail.value ?? '鍵未設定'})に共有してください`
-        : `共有されているシート ${res.files.length}件${res.truncated ? '(上位のみ。ファイル名で絞り込んでください)' : ''} — 選ぶと ID とワークシートのタブがこの欄に写ります`
-      : (res.error ?? 'シートの一覧を取得できません(Drive API が有効か、サービスアカウントのアクセス権を確認してください)')
+      ? res.files.length === 0 && res.folders.length === 0
+        ? `${where}にシートもフォルダもありません${res.search ? ` (検索: "${res.search}")` : ''}。シートをサービスアカウント(${serviceAccountEmail.value ?? '鍵未設定'})に共有してください`
+        : `${where}: フォルダ ${res.folders.length}件 / シート ${res.files.length}件${res.truncated ? '(それぞれ上位のみ。名前で絞り込んでください)' : ''} — シートを選ぶと ID とワークシートのタブがこの欄に写ります`
+      : (res.error ?? '一覧を取得できません(Drive API が有効か、サービスアカウントのアクセス権を確認してください)')
   } catch (e) {
     driveFiles.value = []
+    driveFolders.value = []
     driveNote.value = describeError(e)
   } finally {
     browsing.value = false
   }
+}
+
+/** フォルダの中に入る(一覧を作り直す。選ばなかったままでも ID 欄は変わらない)。 */
+async function openFolder(folder: DriveFolderEntry): Promise<void> {
+  driveFolderId.value = folder.id
+  await browseFiles()
+}
+
+/** 根(共有されている全体)に戻る。 */
+async function backToRoot(): Promise<void> {
+  driveFolderId.value = null
+  await browseFiles()
+}
+
+/** パンクリンクの n番目のフォルダに戻る(その階層の一覧を作り直す)。 */
+async function backToCrumb(index: number): Promise<void> {
+  const hit = drivePath.value[index]
+  if (!hit) return
+  driveFolderId.value = hit.id
+  await browseFiles()
 }
 
 /** 選んだシートのワークシート名の一覧を引く(タブを名前で選ぶため。リンクの `#gid=` は名前にならない)。 */
@@ -141,7 +176,8 @@ function pickFile(f: DriveFileEntry): void {
   pickedFile.value = f
   spreadsheetId.value = f.id
   worksheet.value = ''
-  driveNote.value = `"${f.name}" を選びました(このシートのタブ一覧を読み込んでいます)`
+  // 同名のシートが多いので、選んだものがどのフォルダのシートかを選んだ注記にも残す
+  driveNote.value = `"${f.name}${f.folderPath ? ` (${f.folderPath})` : ''}" を選びました(このシートのタブ一覧を読み込んでいます)`
   // 自動命名(未保存の新規ドラフト)や空の名前は、選んだシート名をそのまま表示名にする
   if (!name.value.trim() || AUTO_DATASET_NAME_RE.test(name.value)) {
     name.value = f.name.slice(0, SOURCE_NAME_MAX_LENGTH)
@@ -530,24 +566,42 @@ const workingSourceId = computed(() => activeSourceId.value)
       />
 
       <div class="browser">
+        <!-- 階層の位置(パンクリンク)。根 = 「全体」(共有されているものすべて) -->
+        <div class="crumbs">
+          <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">全体</button>
+          <button
+            v-for="(c, i) in drivePath"
+            :key="c.id"
+            class="chip"
+            :class="{ active: i === drivePath.length - 1 }"
+            type="button"
+            @click="backToCrumb(i)"
+          >{{ c.name }}</button>
+        </div>
         <div class="browser-bar">
           <input
             id="driveSearch"
             class="field grow"
             v-model="driveSearch"
-            placeholder="ファイル名で検索(空 = 共有されているシートの一覧)"
+            placeholder="フォルダ名 / シート名で検索(空 = この階層の一覧)"
             @keydown.enter.prevent="browseFiles"
           />
           <button class="btn secondary" type="button" :disabled="browsing || !serviceAccountConfigured" @click="browseFiles">
-            {{ browsing ? '検索中…' : 'ファイルを探す' }}
+            {{ browsing ? '読み込み中…' : 'ファイルを探す' }}
           </button>
         </div>
         <p class="muted">
-          一覧はサービスアカウントに共有されているスプレッドシートです。共有されていないシートはこのアプリで読み取れないため、候補にも出ません
+          一覧はサービスアカウントに共有されているフォルダとスプレッドシートです。共有されていないものはこのアプリで読み取れないため、候補にも出ません
         </p>
         <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
              ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
         <p class="muted">共有先: <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
+        <!-- フォルダを先に並べる(タップで中に入る = 同名のシートを場所で選べる) -->
+        <div v-if="driveFolders.length" class="folders">
+          <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" @click="openFolder(d)">
+            <span class="folder-mark">▸</span><span class="fname">{{ d.name }}</span>
+          </button>
+        </div>
         <div v-if="driveFiles.length" class="files">
           <button
             v-for="f in driveFiles"
@@ -558,13 +612,16 @@ const workingSourceId = computed(() => activeSourceId.value)
             @click="pickFile(f)"
           >
             <span class="fname">{{ f.name }}</span>
+            <!-- 場所(親フォルダのパス)。同名のシートが並ぶとき、これが区別の根になる。
+                 長いパスは末尾2段だけ出す(title に全体) = 候補行が縦に膨らまない -->
+            <span v-if="f.folderPath" class="file-place" :title="f.folderPath">{{ drivePathLabel(f.folderPath) }}</span>
             <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>
             <span class="file-id mono muted">{{ f.id }}</span>
           </button>
         </div>
         <p v-if="driveNote" class="muted">{{ driveNote }}</p>
         <p v-if="pickedFile" class="muted">
-          選択中: {{ pickedFile.name }}<span v-if="pickedFile.webViewLink"> /
+          選択中: {{ pickedFile.name }}<span v-if="pickedFile.folderPath">({{ pickedFile.folderPath }})</span><span v-if="pickedFile.webViewLink"> /
             <a :href="pickedFile.webViewLink" target="_blank" rel="noopener">シートを開く</a></span>
         </p>
       </div>
@@ -750,13 +807,27 @@ const workingSourceId = computed(() => activeSourceId.value)
   color: var(--danger, #f87171);
 }
 
-/* ファイルブラウザ(Drive のシート一覧) */
+/* ファイルブラウザ(Drive のフォルダ + シート一覧) */
 .browser {
   border: 1px solid #334155;
   border-radius: 10px;
   padding: 10px;
   margin-top: 8px;
   background: #0f172a;
+}
+
+/* 階層の位置(パンクリンク)。長いフォルダ名は折り返す(画面幅を超えないようにする) */
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.crumbs .chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .browser-bar {
@@ -769,6 +840,33 @@ const workingSourceId = computed(() => activeSourceId.value)
 .grow {
   flex: 1 1 220px;
   min-width: 0;
+}
+
+/* フォルダ(シートより先に並べる。タップで中に入る) */
+.folders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.folder {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: #111c2b;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.folder-mark {
+  color: var(--accent, #38bdf8);
 }
 
 .files {
@@ -801,6 +899,14 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .fname {
   font-weight: 600;
+}
+
+/* シートの場所(親フォルダのパス)。名前と更新日時の間に出す = 同名のシートが見分けられる */
+.file-place {
+  color: var(--accent, #38bdf8);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /**

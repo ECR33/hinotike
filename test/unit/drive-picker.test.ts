@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { driveSheetQuery, sanitizeDriveSearch, spreadsheetIdFrom } from '../../shared/utils/sync'
+import {
+  driveFolderQuery,
+  drivePathLabel,
+  driveSheetQuery,
+  isSafeDriveId,
+  sanitizeDriveSearch,
+  spreadsheetIdFrom,
+} from '../../shared/utils/sync'
 
 describe('sanitizeDriveSearch(Drive の検索語の正規化)', () => {
   it('クォート・バックスラッシュ・制御文字を空白に直し、複数空白を1つにまとめる', () => {
@@ -18,10 +25,31 @@ describe('sanitizeDriveSearch(Drive の検索語の正規化)', () => {
   })
 })
 
-describe('driveSheetQuery(ファイル一覧の Drive クエリ)', () => {
+describe('driveSheetQuery / driveFolderQuery(フォルダをたどる一覧の Drive クエリ)', () => {
   it('検索語が空はスプレッドシートすべて', () => {
     expect(driveSheetQuery('')).toBe("mimeType = 'application/vnd.google-apps.spreadsheet'")
     expect(driveSheetQuery('   ')).toBe("mimeType = 'application/vnd.google-apps.spreadsheet'")
+  })
+
+  it('フォルダ ID を渡すとそのフォルダの中だけ(`in parents`)', () => {
+    expect(driveSheetQuery('', '1FolderId_ABCdef')).toBe(
+      "mimeType = 'application/vnd.google-apps.spreadsheet' and '1FolderId_ABCdef' in parents",
+    )
+    expect(driveFolderQuery('', '1FolderId_ABCdef')).toBe(
+      "mimeType = 'application/vnd.google-apps.folder' and '1FolderId_ABCdef' in parents",
+    )
+    expect(driveFolderQuery('チケット')).toBe(
+      "mimeType = 'application/vnd.google-apps.folder' and name contains 'チケット'",
+    )
+  })
+
+  // フォルダ ID は画面から来る値なので、`q` に載せる前に形を見る(不正な値は条件から落とす)
+  it('フォルダ ID が不安全な値のときは全体の一覧になる(クエリに inject しない)', () => {
+    expect(driveSheetQuery('', "x' or name contains 'y")).toBe("mimeType = 'application/vnd.google-apps.spreadsheet'")
+    expect(driveSheetQuery('', '')).toBe("mimeType = 'application/vnd.google-apps.spreadsheet'")
+    expect(driveSheetQuery('', null)).toBe("mimeType = 'application/vnd.google-apps.spreadsheet'")
+    expect(isSafeDriveId('short')).toBe(false)
+    expect(isSafeDriveId('1AbcDef-XYZ_1234567890')).toBe(true)
   })
 
   it('検索語は名前の部分一致にする(リテラルは1組だけ)', () => {
@@ -32,6 +60,23 @@ describe('driveSheetQuery(ファイル一覧の Drive クエリ)', () => {
     const q = driveSheetQuery("x' or name contains 'y")
     expect(q.match(/'/g)).toHaveLength(4)
     expect(q).toBe("mimeType = 'application/vnd.google-apps.spreadsheet' and name contains 'x or name contains y'")
+  })
+
+  it('フォルダ ID と検索語を同時に渡す(フォルダ内の絞り込み)', () => {
+    expect(driveSheetQuery('チケット', '1FolderId_ABCdef')).toBe(
+      "mimeType = 'application/vnd.google-apps.spreadsheet' and '1FolderId_ABCdef' in parents and name contains 'チケット'",
+    )
+  })
+})
+
+describe('drivePathLabel(候補行に出す場所)', () => {
+  it('長いパスは末尾の2段だけ残す(根の名前は共通なので情報価値がない)', () => {
+    const path = '日野学園PTAドライブ / イベント管理 / 04.ひのまつり / 2026ひのまつり / チケット配布キット'
+    expect(drivePathLabel(path)).toBe('…/2026ひのまつり/チケット配布キット')
+    expect(drivePathLabel('イベント管理 / 04.ひのまつり')).toBe('イベント管理 / 04.ひのまつり')
+    expect(drivePathLabel('親のみ')).toBe('親のみ')
+    expect(drivePathLabel(null)).toBe('')
+    expect(drivePathLabel('')).toBe('')
   })
 })
 
