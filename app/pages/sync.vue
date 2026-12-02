@@ -633,13 +633,6 @@ const workingSourceId = computed(() => activeSourceId.value)
         <div v-if="browsing" class="loading">
           <span class="spinner" aria-hidden="true"></span>一覧を読み込み中…
         </div>
-        <p class="muted">
-          一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報と共有ドライブの名前だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
-        </p>
-        <p class="muted">▸ はフォルダ(<strong>タップで中に入る</strong>)、◆ は共有ドライブ。階層を移動すると<strong>検索語は解れます</strong>(検索語が残るとその語に一致するものしか出ない)。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
-        <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
-             ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
-        <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
         <!-- 群の見出し。根は「マイドライブの直下 / 共有されている項目 / 共有ドライブ」に分ける
              (Drive の files.list は親の条件を付けないと全階層を返すので、階層の入口は親の形で決める)。
              フォルダ行は「名前」が出るので、自動作成された識別子のような名前が IDのように見える
@@ -659,7 +652,9 @@ const workingSourceId = computed(() => activeSourceId.value)
               @click="openFolder(d)"
             >
               <span class="folder-mark">{{ d.kind === 'drive' ? '◆' : '▸' }}</span><span class="fname">{{ d.name }}</span>
-              <span class="file-place">{{ d.kind === 'drive' ? '共有ドライブ' : '中に入る' }}</span>
+              <!-- 「中に入る」の文言は不要(▸ の行をタップすれば中が見える = 体感的に分かる)。
+                   共有ドライブだけ種類を載せる = 一覧を縦に膨らませない -->
+              <span v-if="d.kind === 'drive'" class="file-place">共有ドライブ</span>
             </button>
           </div>
           <div v-if="g.files.length" class="files">
@@ -685,6 +680,18 @@ const workingSourceId = computed(() => activeSourceId.value)
           選択中: {{ pickedFile.name }}<span v-if="pickedFile.folderPath">({{ pickedFile.folderPath }})</span><span v-if="pickedFile.webViewLink"> /
             <a :href="pickedFile.webViewLink" target="_blank" rel="noopener">シートを開く</a></span>
         </p>
+        <!-- 説明は一覧の後(折りたたみ)。実測の指摘: 「このログインの権限…」の説明が場所を取り、
+             検索結果より前に来てコンテンツに集中できない = 結果を先、説明は畳む -->
+        <details class="notes">
+          <summary>この一覧について(権限・共有先・階層の動き)</summary>
+          <p class="muted">
+            一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報と共有ドライブの名前だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
+          </p>
+          <p class="muted">▸ はフォルダ、◆ は共有ドライブ。階層を移動すると<strong>検索語は解れます</strong>(検索語が残るとその語に一致するものしか出ない)。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
+          <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
+               ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
+          <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
+        </details>
       </div>
 
       <p v-if="parsedFromLink" class="muted">
@@ -948,6 +955,21 @@ const workingSourceId = computed(() => activeSourceId.value)
   margin: 8px 0;
   font-size: 13px;
   color: var(--muted, #94a3b8);
+}
+
+/* 説明は折りたたみ(一覧の後)。検索結果を先にし、説明が縦の場所を取らない */
+.notes {
+  margin-top: 10px;
+  border: 1px solid #223049;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+}
+
+.notes summary {
+  cursor: pointer;
+  color: var(--accent, #38bdf8);
 }
 
 .spinner {
