@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * 「Googleでログイン」ボタン。/api/auth/login はサーバーリダイレクトで
- * OAuth へ進むため、クリックから次の描画まで画面が止まったように見える。
- * クリック直後にボタンへスピナーを出し、裏でリダイレクトが進んでいることを示す。
- * 素の a href の意味(SPAルーティングを通さない)は保つため、
- * preventDefault 後に nextTick で描画をflushしてから location.href へ飛ぶ。
+ * 「Googleでログイン」ボタン(+ 昇格ラウンドでも使う)。
+ * `/api/auth/login` はサーバーリダイレクトで OAuth へ進むため、クリックから次の描画まで
+ * 画面が止まったように見える。クリック直後にボタンへスピナーを出し、裏でリダイレクトが
+ * 進んでいることを示す。素の a href の意味(SPAルーティングを通さない)は保つため、
+ * preventDefault 後に nextTick で描画を flush してから location.href へ飛ぶ。
  */
-const props = defineProps<{ href: string }>()
+const props = defineProps<{ href: string; label?: string }>()
 
 const busy = ref(false)
 
@@ -30,6 +30,6 @@ onUnmounted(() => window.removeEventListener('pageshow', onPageShow))
 <template>
   <a class="btn" :href="props.href" :class="{ busy }" :aria-busy="busy" @click="startLogin">
     <span v-if="busy" class="spinner" aria-hidden="true"></span>
-    {{ busy ? 'ログイン中…' : 'Googleでログイン' }}
+    {{ busy ? '承認中…' : (props.label ?? 'Googleでログイン') }}
   </a>
 </template>

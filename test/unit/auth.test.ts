@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   AUTH_ERROR_CODES,
   authErrorMessage,
+  DRIVE_BROWSE_SCOPE,
   GOOGLE_OAUTH_SCOPES,
+  hasDriveBrowseScope,
   isSafeLocalPath,
+  OAUTH_SCOPE_ALLOWLIST,
   publicOrigin,
+  safeOAuthScope,
 } from '../../shared/utils/auth'
 
 describe('isSafeLocalPath(リダイレクト先検証)', () => {
@@ -83,14 +87,41 @@ describe('publicOrigin(Cloudflare tunnel 経由の公開 origin)', () => {
   })
 })
 
-describe('GOOGLE_OAUTH_SCOPES(ファイルブラウザが要求する Drive 権限)', () => {
-  it('drive.readonly(共有ドライブの一覧 drives.list に必要)。メタデータのみでは drives.list が読めない', () => {
-    expect(GOOGLE_OAUTH_SCOPES).toBe('https://www.googleapis.com/auth/drive.readonly')
-    // メタデータのみ(drive.metadata.readonly)だと共有ドライブ名と直下が出ない = 階層でたどれない
-    expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive.metadata')
-    // drive.item は Drive API v3 の scope 一覧に無い(実測: discovery の auth.oauth2.scopes に無い)ので使えない
-    expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive.item')
-    // 完全一致なので書き込み scope(`drive` / `drive.file`)は含まれない(取り込み・書き戻しは SA 側)
-    expect(GOOGLE_OAUTH_SCOPES.endsWith('/drive.readonly')).toBe(true)
+describe('OAuth の scope(通常ログインは Drive を要求しない)', () => {
+  it('既定は空 = Supabase の provider 既定(openid/email/profile)だけ。スキャンだけのユーザに Drive 権限を配らない', () => {
+    expect(GOOGLE_OAUTH_SCOPES).toBe('')
+    expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive')
+  })
+
+  it('昇格 scope はメタデータのみ(drive.metadata.readonly)。名前・場所・リンクは読めるがシートの中身は読まない', () => {
+    expect(DRIVE_BROWSE_SCOPE).toBe('https://www.googleapis.com/auth/drive.metadata.readonly')
+    // 書き込み scope(`drive` / `drive.file`)や全体読み取り(`drive.readonly`)は昇格しない
+    expect(DRIVE_BROWSE_SCOPE).not.toBe('https://www.googleapis.com/auth/drive.readonly')
+    // 書き込み scope と全体読み取りは昇格しない(URL の末尾がこれらのどれでもない)
+    expect(DRIVE_BROWSE_SCOPE.endsWith('/drive')).toBe(false)
+    expect(DRIVE_BROWSE_SCOPE.endsWith('/drive.file')).toBe(false)
+    expect(DRIVE_BROWSE_SCOPE.endsWith('/drive.readonly')).toBe(false)
+    expect(DRIVE_BROWSE_SCOPE.endsWith('/drive.metadata.readonly')).toBe(true)
+  })
+
+  it('login の scope クエリはホワイトリストだけ通す(それ以外は既定のログイン)', () => {
+    expect(safeOAuthScope(DRIVE_BROWSE_SCOPE)).toBe(DRIVE_BROWSE_SCOPE)
+    expect(safeOAuthScope('https://www.googleapis.com/auth/drive')).toBeUndefined()
+    expect(safeOAuthScope('https://www.googleapis.com/auth/drive.file')).toBeUndefined()
+    expect(safeOAuthScope('openid')).toBeUndefined()
+    expect(safeOAuthScope(undefined)).toBeUndefined()
+    expect(safeOAuthScope(['x'])).toBeUndefined()
+    expect(OAUTH_SCOPE_ALLOWLIST.length).toBe(1)
+  })
+
+  it('tokeninfo の scope 文字列(space 区切り)からブラウザ scope を判定する', () => {
+    expect(hasDriveBrowseScope(`openid email profile ${DRIVE_BROWSE_SCOPE}`)).toBe(true)
+    expect(hasDriveBrowseScope('openid email profile')).toBe(false)
+    // drive.readonly(より広い scope)は metadata.readonly と別文字列 = ここでは false。
+    // Drive API 側の実権限は drive-files が 403 を案内するので最終判定は API が正しい
+    expect(hasDriveBrowseScope('https://www.googleapis.com/auth/drive.readonly')).toBe(false)
+    expect(hasDriveBrowseScope(null)).toBe(false)
+    expect(hasDriveBrowseScope(undefined)).toBe(false)
+    expect(hasDriveBrowseScope('')).toBe(false)
   })
 })

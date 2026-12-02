@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { describeApiError } from '#shared/utils/apiError'
-import type { MeState } from '#shared/utils/auth'
+import { DRIVE_BROWSE_SCOPE, type MeState } from '#shared/utils/auth'
 import {
   drivePathLabel,
   SOURCE_NAME_MAX_LENGTH,
@@ -35,6 +35,14 @@ import { purgeDeviceData, type OfflineItemRow } from '~/utils/offlineStore'
 const authState = useState<MeState | null>('auth-state', () => null)
 const me = authState.value ?? await $fetch<MeState>('/api/me', { headers: useRequestHeaders(['cookie']) })
 if (authState.value === null) authState.value = me
+
+/**
+ * Drive のブラウザ scope(`drive.metadata.readonly`)の**昇格ラウンド**へのリンク。
+ * 通常ログインは Drive の scope を要求しないので、ファイルブラウザを使うときだけここから承認する
+ * (Google は incremental authorization で承認済み scope を再同意しない)。サーバーリダイレクトなので
+ * 素の a href の意味を保つ(GoogleLoginButton が preventDefault + nextTick でスピナーを出す)。
+ */
+const driveGrantHref = `/api/auth/login?scope=${encodeURIComponent(DRIVE_BROWSE_SCOPE)}&returnTo=${encodeURIComponent('/sync')}`
 
 const configState = useState<SourceConfigResponse | null>('sync-config', () => null)
 if (configState.value === null) {
@@ -106,7 +114,8 @@ watch(resolvedSpreadsheetId, (id) => {
  * 現在の位置の一覧を出す(`GET /api/drive-files?folder=&search=`)。
  * **このログイン中のユーザの Google 権限**で読む = そのユーザが Drive で見ているものだけが候補
  * (サービスアカウントの権限で読むと、共有されているものすべてが見えて漏れる)。
- * ルート `/` は3群: **マイドライブの直下** / **共有されている項目**(Shared with me)/ **共有ドライブ**。
+ * ルート `/` は群に分ける: **マイドライブの直下** / **共有されている項目**(Shared with me)。
+ *   ブラウズ scope は `drive.metadata.readonly` なので `drives.list` は読めない(実測: 403)= 共有ドライブ群は出ない。
  * フォルダ(名前順)を先、シート(更新日時新しい順)を後に並べる。シートには親フォルダのパスが付く
  * = 同名のシートが見分けられる(実運用で「チケット」の同名が多数あり、名前だけでは選べなかった)。
  * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
@@ -603,7 +612,17 @@ const workingSourceId = computed(() => activeSourceId.value)
         placeholder="例: https://docs.google.com/spreadsheets/d/1Abc-…/edit#gid=0(ID だけでも可)"
       />
 
-      <div class="browser">
+      <!-- ファイルブラウザは**データセットの管理者**(users.can_manage_dataset。0014)だけに出す。
+           大多数のユーザは設定済みの状態で QR をスキャンするだけなので、Drive の権限を昇格しない
+           = 一覧を作る面そのものが管理者の範囲になる(漏洩面の縮小)。ID/リンクの手入力は誰でも使える -->
+      <div v-if="me.canManageDataset" class="browser">
+        <!-- 通常ログインは Drive の scope を持たない(provider 既定のみ)。押したときだけ
+           `drive.metadata.readonly`(名前・場所・更新日時・リンクだけ。シートの中身は読まない)を
+           承認する昇格ラウンドに入る(Google の incremental authorization = 承認済み scope は再同意しない) -->
+        <div v-if="!me.driveScope" class="grant">
+          <GoogleLoginButton :href="driveGrantHref" label="Driveでファイルを探す(権限の昇格)" />
+          <p class="muted">Drive のファイル<strong>情報</strong>(名前・場所・更新日時・リンク)だけ読みます。シートの中身は読みません。承認済みならこのボタンは出ません</p>
+        </div>
         <!-- 階層の位置(パンクリンク)。ルート `/` = このログインの Google 権限で見える最上位 -->
         <div class="crumbs">
           <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">/</button>
@@ -685,7 +704,7 @@ const workingSourceId = computed(() => activeSourceId.value)
         <details class="notes">
           <summary>この一覧について(権限・共有先・階層の動き)</summary>
           <p class="muted">
-            一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報と共有ドライブの名前だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
+            一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報だけ</strong>: 名前・場所・更新日時・リンク。シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
           </p>
           <p class="muted">▸ はフォルダ、◆ は共有ドライブ。階層を移動すると<strong>検索語は解れます</strong>(検索語が残るとその語に一致するものしか出ない)。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
           <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
@@ -693,6 +712,7 @@ const workingSourceId = computed(() => activeSourceId.value)
           <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
         </details>
       </div>
+      <p v-else class="muted">ファイルブラウザはデータセットの管理者(users.can_manage_dataset)だけが使えます。ID やリンクの手入力はそのまま使えます</p>
 
       <p v-if="parsedFromLink" class="muted">
         リンクから ID を取り出しました: <span class="mono breakable">{{ resolvedSpreadsheetId }}</span>
@@ -945,6 +965,11 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .folder-mark {
   color: var(--accent, #38bdf8);
+}
+
+/* 昇格の導線(通常ログインは Drive の scope を持たない = /sync で押したときだけ承認する) */
+.grant {
+  margin: 6px 0;
 }
 
 /* 読み込み中の表示(クリックが効いていることを見せる)。行は伏せる = 古い一覧が残って「効かない」に見えない */

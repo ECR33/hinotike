@@ -3,7 +3,8 @@
  * supabase/migrations の users / user_email_domains / sync_sources(0007) /
  * scan_modes・scan_events(0006 + 0008 の source_id)と一致させること。
  * users の avatar_url / provider / provider_subject は 0010(登録時の身分スナップショット)、
- * can_purge は 0011、revoked_at / revoked_by は 0012、users.purge_epoch と purge_events.target_email は 0013。
+ * can_purge は 0011、revoked_at / revoked_by は 0012、users.purge_epoch と purge_events.target_email は 0013、
+ * can_manage_dataset は 0014(データセットの定義編集とファイルブラウザの管理権)。
  * 旧 `items` と `sync_settings`(0001 / 0003〜0005)は 0009 で drop したため載せない。
  * 本番で正確な型が必要なら `supabase gen types typescript --local --schema public` で置き換える。
  */
@@ -24,6 +25,8 @@ export type Database = {
           provider_subject: string | null
           /** 端末データの消去指示を出せるか(0011)。最初期ユーザの事前登録 insert で true を入れる */
           can_purge: boolean
+          /** データセットの定義編集と Drive のファイルブラウザを使えるか(0014)。スキャンだけのユーザは false */
+          can_manage_dataset: boolean
           /** ログイン権限のリボーク(0012)。null = 有効。revoked の行は is_registered_user() が false → 全アクセス拒否 */
           revoked_at: string | null
           revoked_by: string | null
@@ -42,6 +45,7 @@ export type Database = {
           provider?: string | null
           provider_subject?: string | null
           can_purge?: boolean
+          can_manage_dataset?: boolean
           revoked_at?: string | null
           revoked_by?: string | null
           purge_epoch?: number
@@ -58,6 +62,7 @@ export type Database = {
           provider?: string | null
           provider_subject?: string | null
           can_purge?: boolean
+          can_manage_dataset?: boolean
           revoked_at?: string | null
           revoked_by?: string | null
           purge_epoch?: number

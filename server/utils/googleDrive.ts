@@ -7,11 +7,13 @@
  * 見えた(実測: PTA ドライブの全フォルダが並んでいた)。ユーザのトークンなら「そのユーザが見ているもの」
  * だけが候補になる(登録・取り込みは引き続きサービスアカウントが読む = 共有されていないものは失敗する)。
  *
- * - scope は `shared/utils/auth.ts` の `GOOGLE_OAUTH_SCOPES`(`drive.readonly`)。
+ * - scope は**昇格ラウンド**で承認された `DRIVE_BROWSE_SCOPE`(`drive.metadata.readonly`)。通常ログインは
+ *   Drive の scope を要求しない(`shared/utils/auth.ts`) = スキャンだけのユーザには権限を配らない。
  *   ここで読むのは id / 名前 / mimeType / 更新日時 / webViewLink / parents と共有ドライブの名前だけ =
  *   **シートの中身は読まない**。共有ドライブの名前と直下を出すには `drives.list` が必要で、
  *   メタデータのみ(`drive.metadata.readonly`)では読めない(Drive の scope 一覧上、`drives.list` は
- *   `drive` / `drive.readonly` 側)。共有ドライブが読めないときもマイドライブと共有項目の一覧は出る。
+ *   `drive` / `drive.readonly` を昇格したトークンでしか読めない)。共有ドライブが読めないときも
+ *   マイドライブと共有フォルダの一覧は出る(実測: メタデータ scope で `files.list` は 200)。
  * - googleapis は使わない(`googleSheets.ts` と同じ理由: Workers で Node 依存が重い/相性の問題)
  * - PTA のファイルは**共有ドライブ**側にあるので `supportsAllDrives` / `includeItemsFromAllDrives` を付ける
  *   (無いと一覧が空になる)
@@ -38,7 +40,7 @@ import {
 } from '#shared/utils/sync'
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
-/** 共有ドライブの一覧(drives.list。メタデータ scope では読めない = `drive.readonly` が必要)。 */
+/** 共有ドライブの一覧(drives.list。メタデータ scope では 403 で読めない — 実測)。失敗は空配列にフォールバック。 */
 const DRIVE_DRIVES_API = 'https://www.googleapis.com/drive/v3/drives'
 
 /** 一覧の最大件数(フォルダ・シートそれぞれ。画面の候補は上位のみ = 絞り込みの案内用)。Drive 側は 1000。 */

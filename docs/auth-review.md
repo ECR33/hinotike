@@ -152,3 +152,14 @@
 - `.shell` の min-height を `100dvh` → `100svh`(最も小さい viewport = アドレスバー展開時)に変更。バーの格納/展開で `dvh` が実際に見える高さより大きくなり、リロード直後(バーが展開)だけ min-height が viewport を越えてスクロールの種になった(実測の報告「リロードで出る/QRスキャンから戻ると出ない」= バーの展開状態の差)。
 - 内容高を絞る: `h1` の余白 12px→6px、`.card` の padding 16px→14px / margin-bottom 16px→12px、`.card p` の UA 既定 1em(上下)を 6px(先頭/末尾 0)に。未ログインの分岐にあった「事前登録が必要」の注記は折りたたみの説明に移す。
 - 実測: 320x300 でも初回・リロードとも縦スクロールなし(未ログイン 内容高 247px / ログイン済み 273px。修正前は 363px / 343px)、390x390 で全ページ縦スクロールなし or スクロールしても最下端がバーに重ならない、320/390/640 幅で横はみ出しなし。
+
+## 5. Drive の scope は「昇格」でしか立たない(0014)
+
+スキャンだけの大多数に Drive の権限を配らない(`drive.readonly` を全員に承認させていた問題)。
+
+- **通常ログイン**: `/api/auth/login` は scope を要求しない(`GOOGLE_OAUTH_SCOPES` = 空 = Supabase の provider 既定 openid/email/profile)。Drive の権限は立たない。
+- **昇格ラウンド**: `/sync` の「Driveでファイルを探す(権限の昇格)」が `/api/auth/login?scope=drive.metadata.readonly&returnTo=/sync` に飛ぶ。Google は incremental authorization なので、承認済み scope を再同意せず足りない分だけ同意する。昇格 scope は `safeOAuthScope` のホワイトリスト(現在 `drive.metadata.readonly` のみ)。
+- **昇格したかの判定**: `https://oauth2.googleapis.com/tokeninfo?access_token=` が `scope` を返す(実測)→ `/api/me` の `driveScope`。tokeninfo が失敗しても、実際の権限の有無は Drive API の 403 が最終判定(`drive-files` が昇格案内に置き換える)。
+- **誰が使えるか**: `users.can_manage_dataset`(0014)。`GET /api/drive-files` と `/sync` のブラウザはこの利用者だけ。スキャンだけのユーザはブラウザ自体が出ない(ID/リンクの手入力は誰でも使える)。
+- **scope の範囲**: `drive.metadata.readonly` は名前・親(場所)・更新日時・webViewLink を読む(実測: `files.list` がこれらのフィールドを返す)。シートの中身は読まない。`drives.list`(共有ドライブ名)は 403 で読めない(実測)= 共有ドライブ群は出ないが、共有フォルダをたどる運用では支障無い。
+- **運用の手順**: 本番 DB に `supabase db push --linked`(0014)→ 管理者行だけ `users.can_manage_dataset = true`(この migration は `can_purge` の行を true にする)。Google Auth Platform の Data Access の Scopes に `drive.metadata.readonly` を追加(sensitive scope = 検証の再申請)。`drive.readonly` は昇格しない。
