@@ -58,10 +58,10 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 
 | endpoint | 内容 |
 |---|---|
-| `GET/POST /api/sync-config` | データセット一覧の取得・保存。POST は**リストを丸ごと**送る(無い id は削除、id 無しは insert)。全部削除は 400。紐づく記録モードがあれば削除は 400 |
+| `GET/POST /api/sync-config` | データセット一覧の取得・保存。POST は**リストを丸ごと**送る(無い id は削除、id 無しは insert)。全部削除は 400。紐づく記録モードがあれば削除は 400。**保存前に共有を検証する**: 変更された項目(新しい id / 以前と違う `spreadsheetId`)だけサービスアカウントの読み取りを試み、読めない項目は 400(`sheet_not_shared` + 共有先アドレス)で保存を通さない(既存行と同じ ID は再検証しない = Google の往復を節約)。鍵が無い環境では検証しない(取り込み側が `service_account_not_configured` で案内する) |
 | `POST /api/source-preview` | 1データセットの取り込み前プレビュー(シート実測: 実際のワークシート名・ヘッダー・対象カラム・payload キー・行数・code 空スキップ・行フィルタ除外・上限打ち切り・先頭サンプル)。書き込まない。読み取り失敗は `ok:false` + `error`(API を落とさない) |
-| `GET /api/drive-files?folder=&search=` | `/sync` の**ファイルブラウザ**の一覧。サービスアカウントに共有されている**フォルダ(名前順)+ スプレッドシート(更新日時新しい順)**を上位 50件ずつ。`folder=<id>` でそのフォルダの中に入る(`'<id>' in parents`)。シートには親フォルダのパス `folderPath` を載せる = **同名のシートが見分けられる**(実運用で「チケット」の同名が多数)。パスは親を id ごとに `files.get` でたどる(Drive の batch get は ids を無視して一覧を返すので使えない — 実測)。共有されていない親で打ち切る = 画面は読める範囲まで出す。検索語は `shared/utils/sync` の `sanitizeDriveSearch` で正規化する(Drive の `q` は `'…'` のリテラルなので、クォート・制御文字をそのまま渡すとクエリが崩れる)。鍵が無い/Drive API が有効でない/共有されたものが無いときは `ok:false` + `error`(API を落とさない = ID/リンクの手入力はそのまま使える)。**Drive は共有されたファイルしか返さない**ので、この一覧 = このアプリが読み書きできるシートの一覧 |
-| `GET /api/sheet-names?spreadsheetId=` | 選んだシートの**ワークシート名の一覧**(シート順)。`/sync` はファイルを選んだ直後に引いて、読むタブを名前で選べるようにする(リンクの `#gid=` は内部の数値 sheetId でワークシート名にならない)。読み取りのみ。失敗は `ok:false` + `error` |
+| `GET /api/drive-files?folder=&search=` | `/sync` の**ファイルブラウザ**の一覧。**ログイン中のユーザの Google トークン**(`session.provider_token` = `server/utils/googleUser.ts` の `userDriveToken`)で読み、そのユーザが Drive で見ている**フォルダ(名前順)+ スプレッドシート(更新日時新しい順)**を上位 50件ずつ。サービスアカウントのトークンで一覧を作ると「共有されているものすべて」が見えて、一般ユーザに公開していないシートまで選べてしまう(= データの漏れ)ため、候補出しはユーザの権限に限る。`folder=<id>` でそのフォルダの中に入る(`'<id>' in parents`)。共有ドライブの項目も出す(`supportsAllDrives` / `includeItemsFromAllDrives` = PTA のファイルは共有ドライブ側にある)。シートには親フォルダのパス `folderPath` を載せる = **同名のシートが見分けられる**(実運用で「チケット」の同名が多数)。パスは親を id ごとに `files.get` でたどる(Drive の batch get は ids を無視して一覧を返すので使えない — 実測)。読めない親で打ち切る = 画面は読める範囲まで出す。検索語は `shared/utils/sync` の `sanitizeDriveSearch` で正規化する(Drive の `q` は `'…'` のリテラルなので、クォート・制御文字をそのまま渡すとクエリが崩れる)。トークンが無いログイン(dev の password ログイン)/ Drive scope 未追加 / Drive API 未有効化は `ok:false` + `error` + `authMode:'none'`(API を落とさない = ID/リンクの手入力はそのまま使える) |
+| `GET /api/sheet-names?spreadsheetId=` | 選んだシートを**サービスアカウントが読めるか** + ワークシート名の一覧(シート順)。`/sync` はファイルを選んだ直後に引いて、読むタブを名前で選べるようにする(リンクの `#gid=` は内部の数値 sheetId でワークシート名にならない)兼**共有の確認**(候補はこのユーザの権限で出しているので、共有されていないシートを選べる)。失敗は `ok:false` + `error` + `reason`(`not_shared` = 403/401 = 共有不足 → 画面は共有先アドレスと「共有を確認」を出す、`not_found` = 404 = シートが無い、`read_failed` / `key_missing` / `id_invalid`) |
 | `GET /api/import?sourceId=&cursor=&limit=` | 取り込みの分页。**取り込み対象行の offset** をカーソル(文字列)にする。応答 `{ sourceId, sheetTitle, headers, columns, total, rows, nextCursor, skipped, filtered, truncated, importedAt }`。画面が完走して IndexedDB に保存する。**検証スクリプトのシート読みもこれを使う**(取り込み応答が唯一の sheet 読み。一覧・照会・照合の通信 endpoint は無い) |
 | `POST /api/remark-update` `{code, remark, sourceId}` | **シートのみ**へ書く(応答は `{ok, code, remark, sheetTitle, range, sourceId}`)。端末ミラーへの反映は画面側(`offlineSetPayloadKey`) |
 | `GET/POST /api/scan-config` | モード一覧 + **データセット一覧**(`sources`)+ `serviceAccountConfigured` + `rowMissing` + `sourceMissing` + `sheetTitle`/`sheetHeaders`(?sourceId= の実測)。POST は各モードの `sourceId` 必須(未指定は 400) |
@@ -122,7 +122,8 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 - 取り込みはシートを全行読む(1シートあたり最大 `MAX_IMPORT_ROWS`=5000行)。複数シートを次々取り込むと端末のストレージと通信量が増える(取り込みはそのデータセットの行範囲だけを消して書く。**ストレージの上限は取り込んだデータセットの合計ぶん** — 不要なコピーは /sync の「このコピーを削除」で捨てる)。
 - シート読み取りは取り込みとプレビュー(と書き戻し時の行索引)だけserver が打つ。一覧・年組の選択肢・項目キー・スキャン照合は端末ミラーなので通信しない。取り込みは最大 `MAX_IMPORT_ROWS`(5000行)を一度読む(小規模運用では問題なし。大規模なら分页と TTL・preload を調整する)。
 - 記録モードはシート固有の列名を持つので**モードはデータセットごとに作る**(同じ「チェックイン」を2シートに作りたいときは2行)。
-- `/sync` の**ファイルブラウザ**(`GET /api/drive-files`)は Drive の読み取りスコープ(`drive.readonly`)を使う。Google Cloud プロジェクトで **Drive API が有効**が必要(未有効化だと一覧は `ok:false` で理由を出すだけ = ID/リンクの手入力はそのまま動く)。一覧に出るのは**サービスアカウントのアドレスに共有されたシート**だけ — 共有されていないシートは取り込みも書き戻しもできないので、一覧が空は「共有設定が不足」の意味になる(画面は `sync-config` が返す `serviceAccountEmail` を案内に載せる)。
+- `/sync` の**ファイルブラウザ**(`GET /api/drive-files`)は **ログイン中のユーザの Google トークン**で読む(`session.provider_token`)。候補がこのユーザの権限になるため、一般ユーザに公開していないシートは一覧に出ない(サービスアカウントの権限で読むと、共有されているものすべてが見えて選べてしまった = 実測で PTA ドライブの全フォルダが並んだ)。必要な設定: ① Supabase の Google provider の scope に **`drive.readonly`** を追加(ダッシュボード側。未有効だと Drive の呼びは 403 → 画面は `authMode:'none'` の案内を出す)、② Google Cloud プロジェクトで **Drive API が有効**(未有効化だと `ok:false`)、③ dev の password ログイン(`/api/auth/dev-login`)は `provider_token` を持たないので一覧は案内になる(ID/リンクの手入力はそのまま動く)。
+- 選んだシートが**アプリ側(サービスアカウント)から読めるか**は `GET /api/sheet-names` が確認する(`reason`)。読めない(`not_shared`)ときは画面が共有先のアドレス(`sync-config` の `serviceAccountEmail`)と「共有先のアドレスをコピー」「共有を確認」を出す(**アプリは共有操作を行わない** — `permissions.create` は使わない。共有は Google の共有ダイアログで人が行う)。保存時も同じ検証をする(`POST /api/sync-config` は変更された ID だけ読み取りを試み、読めなければ `sheet_not_shared` で 400)。取り込み・書き戻しは引き続きサービスアカウントが読むので、閲覧権限だけで取り込みはでき、記録を書く運用では編集権限が必要。
 - 端末データは端末ごとに個別 → 端末を乗り替えると取り込み直後に待機キューが消える(端末の内側)。復旧確定は同じ端末で行う。
 - 旧のデータ本体テーブルと旧の同期設定テーブルは 0009 で drop した(旧データの参照はシート側。DB に旧行は残らない)。
 
@@ -130,7 +131,7 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 
 - 単体: `test/unit/sync.test.ts`(定義の正規化・選別・rename・A1 表記・分页)、`test/unit/offline.test.ts`
   (メタの往復と旧形の拒否、`offlineItemsQuery`/`offlineFacets`/`datasetKeys`、ローカル照合、キュー正規化)、
-  `test/unit/scan.test.ts`(モードの `sourceId` とリスト保存)、`test/unit/drive-picker.test.ts`(ファイルブラウザの検索語の正規化と Drive の `q`)。
+  `test/unit/scan.test.ts`(モードの `sourceId` とリスト保存)、`test/unit/drive-picker.test.ts`(ファイルブラウザの検索語の正規化と Drive の `q`、シート読み取りの失敗理由のマップ)。
 - 統合: `npm run test:local`(ローカル Supabase。`scan-flow.test.ts` はモードのデータセット紐づけと証跡の RLS、`registration-flow.test.ts` は `sync_sources` の RLS を見る。データ本体テーブルの照会テストは無い(テーブルを drop した)。
 - 実測: `node scripts/verify-scan-offline.mjs`(取り込み → 通信を切って確認カード → 端末キュー → persistence →
   `/items` の端末一覧 → `VERIFY_OFFLINE_FLUSH=1` で確定と証跡(記録後の状態は `GET /api/import` の payload で読む)。`node scripts/verify-items-page.mjs` は取り込み済みの端末で**ミラーから**一覧・年組・項目が埋まることを確認し、撤去した通信照会 endpoint のリクエストが 0件であることを断言する。シート設定とサービスアカウント鍵が必要。

@@ -508,10 +508,17 @@ export interface DriveFolderEntry {
   name: string
 }
 
-/** /api/drive-files の応答(共有されているフォルダ + シートの一覧。失敗は ok:false で API は落ちない)。 */
+/**
+ * /api/drive-files の応答(**ログイン中のユーザの Google 権限**で見たフォルダ + シート一覧)。
+ * サービスアカウントの権限で読んだ一覧は「共有されているものすべて」が見えて漏れるため、
+ * 候補出しはユーザのトークン(`session.provider_token`)を使う(登録・取り込みは SA が読む)。
+ * 失敗は ok:false で API は落ちない(手入力の欄はそのまま使える)。
+ */
 export interface DriveFileListResponse {
   ok: boolean
   error: string | null
+  /** 一覧を読んだ権限。'user' = ログインユーザの Drive トークン、'none' = トークンが無い(案内を出す) */
+  authMode: 'user' | 'none'
   /** 実際に使った検索語(正規化後。空 = 現在のフォルダの全一覧) */
   search: string
   /** 現在のフォルダ(根は空)。画面のパンクリンクに使う */
@@ -530,8 +537,29 @@ export interface SheetNamesResponse {
   spreadsheetId: string
   ok: boolean
   error: string | null
+  /** 失敗の理由(画面の案内を決める。ok のときは 'ok') */
+  reason: SheetAccessReason
   /** ワークシート名(シート順。最初の項目が既定の対象シート) */
   titles: string[]
+}
+
+/**
+ * シートの読み取り可否の理由。
+ * `not_shared` = サービスアカウントが読めない(共有設定が必要)。ファイルブラウザの共有案内はこれを出す。
+ */
+export type SheetAccessReason = 'ok' | 'key_missing' | 'id_invalid' | 'not_shared' | 'not_found' | 'read_failed'
+
+/**
+ * シート読み取りの失敗文(Google の HTTP status を載せる)から画面の理由を決める。
+ * 403/401 = アクセス権無い(共有が必要)、404 = シートが無い(削除・ID誤り)、それ他は read_failed。
+ */
+export function sheetAccessReasonOf(message: string | null | undefined): SheetAccessReason {
+  if (!message) return 'read_failed'
+  const hit = message.match(/\b(40[0-9]|50[0-9])\b/)
+  const status = hit ? Number(hit[1]) : 0
+  if (status === 401 || status === 403) return 'not_shared'
+  if (status === 404) return 'not_found'
+  return 'read_failed'
 }
 
 /** /api/source-preview の応答(取り込み前にシート実測を見せる。書き込まない。読み取り失敗は ok:false)。 */

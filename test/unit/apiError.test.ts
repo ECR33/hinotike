@@ -134,6 +134,23 @@ describe('describeApiError(理由コードが未登録の API の失敗)', () =>
   })
 })
 
+describe('describeApiError(シートがサービスアカウントに共有されていない)', () => {
+  it('共有先のアドレスを案内に載せる(保存を通さない理由)', () => {
+    const errSheetNotShared = fetchErrorLike({
+      message: '[POST] "/api/sync-config": 400 sheet_not_shared',
+      status: 400,
+      statusText: 'sheet_not_shared',
+      data: { reason: 'sheet_not_shared', sourceName: 'チケット', detail: 'sa@example.com' },
+    })
+    const view = describeApiError(errSheetNotShared)
+    expect(view.friendly).toContain('共有されていない')
+    expect(view.friendly).toContain('sa@example.com')
+    // 「詳細」にサーバの案内と共有先のアドレスが載る(共有ダイアログに貼り付けられる)
+    expect(view.raw).toContain('sa@example.com')
+    expect(apiErrorStatusOf(errSheetNotShared)).toBe(400)
+  })
+})
+
 describe('describeApiError(カラム欠けとシート読み取り失敗)', () => {
   it('code カラム欠けはカラム名を案内に載せ、ヘッダー一覧は詳細に載せる', () => {
     const view = describeApiError(

@@ -5,6 +5,7 @@ import {
   driveSheetQuery,
   isSafeDriveId,
   sanitizeDriveSearch,
+  sheetAccessReasonOf,
   spreadsheetIdFrom,
 } from '../../shared/utils/sync'
 
@@ -77,6 +78,17 @@ describe('drivePathLabel(候補行に出す場所)', () => {
     expect(drivePathLabel('親のみ')).toBe('親のみ')
     expect(drivePathLabel(null)).toBe('')
     expect(drivePathLabel('')).toBe('')
+  })
+})
+
+describe('sheetAccessReasonOf(アプリがシートを読めない理由を画面の案内にマップする)', () => {
+  it('403/401 は共有不足、404 はシートが無い、それ他は read_failed', () => {
+    expect(sheetAccessReasonOf('シート一覧の取得失敗 (403): Permission denied')).toBe('not_shared')
+    expect(sheetAccessReasonOf('シート一覧の取得失敗 (401): Unauthorized')).toBe('not_shared')
+    expect(sheetAccessReasonOf('シート一覧の取得失敗 (404): Not found')).toBe('not_found')
+    expect(sheetAccessReasonOf('シート一覧の取得失敗 (500): Internal')).toBe('read_failed')
+    expect(sheetAccessReasonOf('ネットワークの失敗')).toBe('read_failed')
+    expect(sheetAccessReasonOf(null)).toBe('read_failed')
   })
 })
 

@@ -1,18 +1,18 @@
 /**
  * Google Drive の**フォルダ + スプレッドシート一覧**(Workers 上の最小クライアント)。
  *
- * `/sync` の「ファイルを探す」はここを使う。同名のシートが多数ある運用では名前だけでは区別できないため、
- * Drive API(v3)から **フォルダも一緒に**出し、フォルダをタップで中に入れるようにする(パンクリンク)。
+ * `/sync` の「ファイルを探す」はここを使う。**読む権限はログイン中のユーザの Google トークン**
+ * (`server/utils/googleUser.ts` の `userDriveToken`)。サービスアカウントのトークンで一覧を作ると、
+ * そのアカウントに共有されているファイル**すべて**が候補に出て、一般ユーザに公開していないシートまで
+ * 見えた(実測: PTA ドライブの全フォルダが並んでいた)。ユーザのトークンなら「そのユーザが見ているもの」
+ * だけが候補になる(登録・取り込みは引き続きサービスアカウントが読む = 共有されていないものは失敗する)。
  *
  * - googleapis は使わない(`googleSheets.ts` と同じ理由: Workers で Node 依存が重い/相性の問題)
- * - token は `sheetsAccessToken` の scope 引数で Drive の読み取りスコープを取る
- *   (jwt-bearer grant は 1回の署名につき 1 scope なので、Sheets の token とは別に取り直す)
- * - Drive は**サービスアカウントに共有されたファイルしか返さない**。よってこの一覧は
- *   「このアプリが読み書きできるシート」の一覧になり、選べば必ず読める(読めないシートは候補に出ない)。
- *   Drive API がプロジェクトで有効でないと 403/400 が返る → 呼び出し側は ok:false で案内する。
+ * - PTA のファイルは**共有ドライブ**側にあるので `supportsAllDrives` / `includeItemsFromAllDrives` を付ける
+ *   (無いと一覧が空になる)
+ * - Drive API がプロジェクトで有効でないと 403/400 が返る → 呼び出し側は ok:false で案内する
  * - 親フォルダの名前は id ごとに `files.get` で引き、根までのパスを作る(Drive の batch get は
- *   ids を無視して一覧を返すので使えない = 実測)。親が共有されていない(= このアカウントが読めない)
- *   パスはそこで打ち切る(画面はそこまでしか出さない)。
+ *   ids を無視して一覧を返すので使えない = 実測)。親が読めないパスはそこで打ち切る。
  */
 
 import {
@@ -23,10 +23,8 @@ import {
   type DriveFileEntry,
   type DriveFolderEntry,
 } from '#shared/utils/sync'
-import { sheetsAccessToken, type ServiceAccountKey } from './googleSheets'
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly'
 
 /** 一覧の最大件数(フォルダ・シートそれぞれ。画面の候補は上位のみ = 絞り込みの案内用)。Drive 側は 1000。 */
 export const DRIVE_LIST_MAX = 50
@@ -51,7 +49,12 @@ interface DriveParentInfo {
   parents: string[]
 }
 
-/** Drive の GET。失敗は Error(HTTP status と Google のレスポンス文)→ API 側が ok:false に変換する。 */
+/** 共有ドライブ(shared drive)の項目も一覧に含めるパラメータ(PTA のファイルは共有ドライブ側にある)。 */
+function sharedDriveParams(): Record<string, string> {
+  return { supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' }
+}
+
+/** Drive の GET(失敗は Error。API 側が ok:false に変換する)。 */
 async function driveGet(token: string, params: URLSearchParams): Promise<{ files: DriveRaw[]; nextPageToken: string | null }> {
   const res = await fetch(`${DRIVE_API}?${params}`, { headers: { authorization: `Bearer ${token}` } })
   if (!res.ok) {
@@ -150,19 +153,20 @@ export interface DriveListing {
 }
 
 /**
- * 1フォルダの中の一覧(`folderId` 未指定 = 共有されている全体)。
+ * 1フォルダの中の一覧(`folderId` 未指定 = そのユーザが見える全体)。
  * シートの `folderPath` は同名のシートを見分けるために使う(実運用で「チケット」同名が多数あった)。
+ * `token` は**ユーザの Drive トークン**(サービスアカウントのトークンで読まない = 漏れ防止)。
  */
 export async function listDriveEntries(
-  sa: ServiceAccountKey,
+  token: string,
   opts: { folderId?: unknown; search?: unknown },
 ): Promise<DriveListing> {
-  const token = await sheetsAccessToken(sa, DRIVE_SCOPE)
   const folderId = isSafeDriveId(opts.folderId) ? opts.folderId : undefined
 
   const folderList = await driveGet(
     token,
     new URLSearchParams({
+      ...sharedDriveParams(),
       q: driveFolderQuery(opts.search, folderId),
       orderBy: 'name asc',
       pageSize: String(DRIVE_LIST_MAX),
@@ -172,6 +176,7 @@ export async function listDriveEntries(
   const sheetList = await driveGet(
     token,
     new URLSearchParams({
+      ...sharedDriveParams(),
       q: driveSheetQuery(opts.search, folderId),
       orderBy: 'modifiedTime desc',
       pageSize: String(DRIVE_LIST_MAX),

@@ -31,6 +31,7 @@ export type ApiErrorReason =
   | 'record_column_missing'
   | 'sheet_read_failed'
   | 'sheet_write_failed'
+  | 'sheet_not_shared'
 
 export const API_ERROR_REASONS: readonly ApiErrorReason[] = [
   'dataset_missing',
@@ -42,6 +43,7 @@ export const API_ERROR_REASONS: readonly ApiErrorReason[] = [
   'record_column_missing',
   'sheet_read_failed',
   'sheet_write_failed',
+  'sheet_not_shared',
 ]
 
 export function isApiErrorReason(value: unknown): value is ApiErrorReason {
@@ -120,6 +122,10 @@ export function userMessageOf(payload: ApiErrorPayload): string {
       return `${prefix}シートの読み取りに失敗しました。スプレッドシート ID と共有設定(サービスアカウントのアクセス権)を確認してください。`
     case 'sheet_write_failed':
       return `${prefix}シートへの書き込みに失敗しました。サービスアカウントがそのシートを編集できるか確認してください。`
+    case 'sheet_not_shared':
+      // ファイルブラウザの候補はユーザの権限で出すので、アプリ側(サービスアカウント)が読めないシートを選べる。
+      // 保存を通さず、共有の導線を出す(共有先アドレスは detail に載せる)。
+      return `${prefix}シートをサービスアカウントが読み取れません(共有されていない)。そのシートを共有ダイアログでサービスアカウントのアドレスに共有してから保存してください。共有先: ${payload.detail ?? '(鍵未設定)'}`
     default:
       // 理由コードを増やしたときに文言を足し忘れたときでも generic の案内を出す
       return '失敗しました。時間をおいてもう一度お試しください。'

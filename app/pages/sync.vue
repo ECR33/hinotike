@@ -10,6 +10,7 @@ import {
   type DriveFileListResponse,
   type DriveFolderEntry,
   type ImportPageResponse,
+  type SheetAccessReason,
   type SheetNamesResponse,
   type SourceConfigResponse,
   type SourcePreviewResponse,
@@ -87,16 +88,23 @@ const pickedFile = ref<DriveFileEntry | null>(null)
 const loadingSheetNames = ref(false)
 const sheetNames = ref<string[]>([])
 const sheetNamesNote = ref<string | null>(null)
+/** サービスアカウントの読み取りの結果理由('not_shared' = 共有案内を出す)。 */
+const sheetNamesReason = ref<SheetAccessReason>('ok')
+const copiedEmail = ref(false)
 
-/** ID 欄が変わったら、前のシートの情報(選んだファイル・タブ一覧)は捨てて再取得できるようにする。 */
+/** ID 欄が変わったら、前のシートの情報(選んだファイル・タブ一覧・共有の確認)は捨てて再取得できるようにする。 */
 watch(resolvedSpreadsheetId, (id) => {
   pickedFile.value = id && pickedFile.value && pickedFile.value.id === id ? pickedFile.value : null
   sheetNames.value = []
   sheetNamesNote.value = null
+  sheetNamesReason.value = 'ok'
+  copiedEmail.value = false
 })
 
 /**
  * 現在のフォルダの中の一覧を出す(`GET /api/drive-files?folder=&search=`)。
+ * **このログイン中のユーザの Google 権限**で読む = そのユーザが Drive で見ているものだけが候補
+ * (サービスアカウントの権限で読むと、共有されているものすべてが見えて漏れる)。
  * フォルダ(名前順)を先、シート(更新日時新しい順)を後に並べる。シートには親フォルダのパスが付く
  * = 同名のシートが見分けられる(実運用で「チケット」の同名が多数あり、名前だけでは選べなかった)。
  * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
@@ -151,7 +159,12 @@ async function backToCrumb(index: number): Promise<void> {
   await browseFiles()
 }
 
-/** 選んだシートのワークシート名の一覧を引く(タブを名前で選ぶため。リンクの `#gid=` は名前にならない)。 */
+/**
+ * 選んだシートを**サービスアカウントが読めるか** + ワークシート名の一覧を引く
+ * (`GET /api/sheet-names` = アプリ側の鍵で読む)。タブを名前で選ぶため、兼 共有の確認
+ * (候補はこのログインの Google 権限で出しているので、共有されていないシートを選べる)。
+ * `reason === 'not_shared'` のとき共有案内を出す。リンクの `#gid=` は名前にならない。
+ */
 async function loadSheetNames(id: string): Promise<void> {
   if (!id || loadingSheetNames.value) return
   loadingSheetNames.value = true
@@ -162,12 +175,27 @@ async function loadSheetNames(id: string): Promise<void> {
       headers: useRequestHeaders(['cookie']),
     })
     sheetNames.value = res.ok ? res.titles : []
-    sheetNamesNote.value = res.ok ? null : (res.error ?? 'ワークシートの一覧を取得できません')
+    sheetNamesReason.value = res.ok ? 'ok' : res.reason
+    sheetNamesNote.value = res.ok ? null : (res.error ?? 'シートの読み取りに失敗しました')
   } catch (e) {
     sheetNames.value = []
+    sheetNamesReason.value = 'read_failed'
     sheetNamesNote.value = describeError(e)
   } finally {
     loadingSheetNames.value = false
+  }
+}
+
+/** 共有先のアドレスをコピー(共有ダイアログに貼り付けて「共有されていない」を解消するため)。 */
+async function copySaEmail(): Promise<void> {
+  const email = serviceAccountEmail.value
+  if (!email) return
+  try {
+    await navigator.clipboard.writeText(email)
+    copiedEmail.value = true
+  } catch {
+    copiedEmail.value = false
+    sheetNamesNote.value = 'アドレスをコピーできませんでした。表示されている文字を手でコピーしてください'
   }
 }
 
@@ -566,7 +594,7 @@ const workingSourceId = computed(() => activeSourceId.value)
       />
 
       <div class="browser">
-        <!-- 階層の位置(パンクリンク)。根 = 「全体」(共有されているものすべて) -->
+        <!-- 階層の位置(パンクリンク)。根 = 「全体」(このログインの Google 権限で見える範囲) -->
         <div class="crumbs">
           <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">全体</button>
           <button
@@ -586,16 +614,16 @@ const workingSourceId = computed(() => activeSourceId.value)
             placeholder="フォルダ名 / シート名で検索(空 = この階層の一覧)"
             @keydown.enter.prevent="browseFiles"
           />
-          <button class="btn secondary" type="button" :disabled="browsing || !serviceAccountConfigured" @click="browseFiles">
+          <button class="btn secondary" type="button" :disabled="browsing" @click="browseFiles">
             {{ browsing ? '読み込み中…' : 'ファイルを探す' }}
           </button>
         </div>
         <p class="muted">
-          一覧はサービスアカウントに共有されているフォルダとスプレッドシートです。共有されていないものはこのアプリで読み取れないため、候補にも出ません
+          一覧は<strong>このログイン(Google)の権限</strong>で見えるフォルダとスプレッドシートです。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
         </p>
         <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
              ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
-        <p class="muted">共有先: <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
+        <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
         <!-- フォルダを先に並べる(タップで中に入る = 同名のシートを場所で選べる) -->
         <div v-if="driveFolders.length" class="folders">
           <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" @click="openFolder(d)">
@@ -641,9 +669,19 @@ const workingSourceId = computed(() => activeSourceId.value)
       <input id="worksheet" class="field" v-model="worksheet" placeholder="フォームの回答 1" />
       <div class="actions">
         <button class="btn secondary" type="button" :disabled="loadingSheetNames || !resolvedSpreadsheetId" @click="loadSheetNames(resolvedSpreadsheetId)">
-          {{ loadingSheetNames ? '読み込み中…' : 'ワークシートのタブを見る' }}
+          {{ loadingSheetNames ? '読み込み中…' : '共有を確認 / タブを見る' }}
+        </button>
+        <button v-if="serviceAccountEmail" class="btn secondary" type="button" @click="copySaEmail">
+          {{ copiedEmail ? 'コピーしました' : '共有先のアドレスをコピー' }}
         </button>
       </div>
+      <!-- アプリ側(サービスアカウント)が読めないときの共有導線。候補はこのユーザの権限で出しているので、
+           共有されていないシートを選ぶことができる = ここで共有先を示して再確認できるようにする -->
+      <p v-if="sheetNamesReason === 'not_shared'" class="share">
+        このシートをアプリが読み取れません(<strong>共有されていません</strong>)。シートの共有ダイアログで
+        「アプリの読み取り先」のアドレスを共有してください(閲覧/読み取りの権限で取り込みは可。
+        記録を書く運用では編集の権限が必要)。共有後に上の「共有を確認」で直ります。
+      </p>
       <div v-if="sheetNames.length" class="chips">
         <button
           v-for="t in sheetNames"
@@ -867,6 +905,16 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .folder-mark {
   color: var(--accent, #38bdf8);
+}
+
+/* 共有されていないときの案内(アプリが読めない = 取り込みは失敗する)。共有導線を目立たせる */
+.share {
+  border: 1px solid var(--danger, #f87171);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  color: var(--danger, #f87171);
+  font-size: 13px;
 }
 
 .files {

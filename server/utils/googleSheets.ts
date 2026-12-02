@@ -218,8 +218,20 @@ export async function sheetTitles(spreadsheetId: string, token: string): Promise
   return (json.sheets ?? []).map((s) => s.properties?.title).filter((t): t is string => Boolean(t))
 }
 
-/** ワークシート名の numeric sheetId + 列数(列の追加は「現在の列数から明示的に拡張」するため)。 */
-export async function sheetColumnsInfo(
+/**
+ * **サービスアカウントがそのシートを読めるか**(読み取りの成否だけ見る。内容は返さない)。
+ * ファイルブラウザの候補はユーザの権限で出すので、選んだシートがアプリ側から読めるかは別の確認が必要
+ * (共有されていないシートを登録すると取り込みは失敗する)。`POST /api/sync-config` の保存前検証で使う。
+ */
+export async function canReadSpreadsheet(spreadsheetId: string, sa: ServiceAccountKey): Promise<boolean> {
+  const token = await sheetsAccessToken(sa)
+  const res = await fetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(title))`, {
+    headers: { authorization: `Bearer ${token}` },
+  })
+  return res.ok
+}
+
+/** ワークシート名の numeric sheetId + 列数(列の追加は「現在の列数から明示的に拡張」するため)。 */export async function sheetColumnsInfo(
   spreadsheetId: string,
   token: string,
   title: string,

@@ -1,16 +1,20 @@
 import { getQuery } from 'h3'
 import { isSafeDriveId, sanitizeDriveSearch, type DriveFileListResponse } from '#shared/utils/sync'
-import { readServiceAccountKey } from '../utils/googleSheets'
 import { listDriveEntries } from '../utils/googleDrive'
+import { userDriveToken } from '../utils/googleUser'
 
 /**
- * `/sync` のファイルブラウザの一覧(登録済みユーザのみ)。
- * サービスアカウントに共有されている**フォルダ(名前順)とスプレッドシート(更新日時新しい順)**を
- * 上位 `DRIVE_LIST_MAX`件ずつ返す。`folder=<id>` でそのフォルダの中に入る(パンクリンク)。
- * シートには親フォルダのパス(`folderPath`)を載せる = 同名のシートが見分けられる。
+ * `/sync` のファイルブラウザの一覧(**ログイン中のユーザの Google 権限**で読む)。
+ * そのユーザが Drive で見ている**フォルダ(名前順)+ スプレッドシート(更新日時新しい順)**を
+ * 上位 50件ずつ返す。`folder=<id>` でそのフォルダの中に入る(パンクリンク)。
  *
- * 失敗は `ok:false` + 案内で返す(API を落とさない = 画面が「一覧が取れません」を出しても
- * 手入力の欄がそのまま使えるようにする)。Drive API が有効でない/検索語の構文エラーもここで案内する。
+ * 権限の理由: サービスアカウントのトークンで一覧を作ると、共有されているファイルすべてが候補に出て
+ * 一般ユーザに公開していないシートまで選べてしまう(= データの漏れ)。ユーザのトークンなら
+ * そのユーザの権限の範囲だけが候補になる。選んだシートを**アプリが読めるか**は
+ * `GET /api/sheet-names`(サービスアカウント側)で確認し、読めなければ共有を案内する。
+ *
+ * 失敗は `ok:false` + 案内で返す(API を落とさない = 手入力の欄がそのまま使える)。
+ * トークンが無いログイン(dev の password ログイン)や Drive scope 未追加もここで案内する。
  */
 export default defineEventHandler(async (event): Promise<DriveFileListResponse> => {
   await requireRegisteredUser(event)
@@ -21,6 +25,7 @@ export default defineEventHandler(async (event): Promise<DriveFileListResponse> 
   const base: DriveFileListResponse = {
     ok: false,
     error: null,
+    authMode: 'none',
     search: term,
     folder: null,
     path: [],
@@ -29,14 +34,17 @@ export default defineEventHandler(async (event): Promise<DriveFileListResponse> 
     truncated: false,
   }
 
-  const sa = await readServiceAccountKey()
-  if (!sa) {
-    return { ...base, error: 'GOOGLE_SERVICE_ACCOUNT_JSON が未設定です(Worker の secret に設定)。シートの一覧はできません' }
+  const token = await userDriveToken(event)
+  if (!token) {
+    return {
+      ...base,
+      error: 'このログインは Google の Drive を読める権限を持っていません(Google でログインし直してください。Supabase の Google provider の scope に drive.readonly が必要)',
+    }
   }
 
   try {
-    const listing = await listDriveEntries(sa, { folderId, search: term })
-    return { ok: true, error: null, search: term, ...listing }
+    const listing = await listDriveEntries(token, { folderId, search: term })
+    return { ok: true, error: null, authMode: 'user', search: term, ...listing }
   } catch (e: unknown) {
     // 現在のフォルダの情報は失わない(階層が壊れて見えないようにする)
     return { ...base, error: e instanceof Error ? e.message : String(e) }
