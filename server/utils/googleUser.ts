@@ -11,10 +11,12 @@ import { serverSupabaseClient } from '#supabase/server'
  *
  * null の場合(Google OAuth 以外のログイン / Drive の scope が無い)は、呼び出し側が案内を出す:
  * - dev の password ログイン(`/api/auth/dev-login`)は provider_token を持たない
- * - ログイン時の scope 要求は `server/api/auth/login.get.ts`(共有定数 `GOOGLE_OAUTH_SCOPES` = Drive の読み取り)。
- *   Supabase の provider 既定(email/profile)に GoTrue はこの要求を追加するのでダッシュボードの編集は不要
- *   (実測: authorize の URL が `scope=email+profile+…drive.readonly`)。Google Cloud の OAuth 同意画面が
- *   この scope を持っていないクライアントだと、Google の承認画面でエラーになる = 同意画面側の設定が必要
+ * - ログイン時の scope 要求は `server/api/auth/login.get.ts`(共有定数 `GOOGLE_OAUTH_SCOPES` = Drive の
+ *   **メタデータ**読み取り `drive.metadata.readonly`)。一覧は名前・場所・更新日時・リンクだけが必要で、
+ *   シートの中身は読まない(取り込みはサービスアカウント側)。Supabase の provider 既定(email/profile)に
+ *   GoTrue はこの要求を追加するのでダッシュボードの scope 編集は不要(実測: authorize の URL が
+ *   `scope=email+profile+…`)。Google Cloud の OAuth 同意画面(Data Access の Scopes)に scope が必要で、
+ *   scope 追加は検証の再申請になる
  * トークンは**保存せず**、リクエスト内で使い捨てる(DB に置かない)。
  */
 export async function userDriveToken(event: H3Event): Promise<string | null> {

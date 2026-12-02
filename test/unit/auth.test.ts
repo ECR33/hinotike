@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AUTH_ERROR_CODES,
   authErrorMessage,
+  GOOGLE_OAUTH_SCOPES,
   isSafeLocalPath,
   publicOrigin,
 } from '../../shared/utils/auth'
@@ -79,5 +80,15 @@ describe('publicOrigin(Cloudflare tunnel 経由の公開 origin)', () => {
   it('どれもなければリクエスト origin にフォールバック', () => {
     expect(publicOrigin({ requestOrigin: 'http://localhost:3000' })).toBe('http://localhost:3000')
     expect(publicOrigin({})).toBe('')
+  })
+})
+
+describe('GOOGLE_OAUTH_SCOPES(ファイルブラウザが要求する最小の Drive 権限)', () => {
+  it('メタデータのみ(drive.metadata.readonly)で、内容をダウンロードできる scope は要求しない', () => {
+    expect(GOOGLE_OAUTH_SCOPES).toBe('https://www.googleapis.com/auth/drive.metadata.readonly')
+    // drive.readonly は「See and download all your Google Drive files」= ファイル内容まで読める
+    expect(GOOGLE_OAUTH_SCOPES).not.toContain('auth/drive.readonly')
+    // drive.item は Drive API v3 の scope 一覧に無い(実測: discovery の auth.oauth2.scopes に無い)ので使えない
+    expect(GOOGLE_OAUTH_SCOPES).not.toContain('drive.item')
   })
 })

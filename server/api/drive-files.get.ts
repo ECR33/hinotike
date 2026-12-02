@@ -38,7 +38,7 @@ export default defineEventHandler(async (event): Promise<DriveFileListResponse> 
   if (!token) {
     return {
       ...base,
-      error: 'このログインは Google の Drive を読める権限を持っていません(Google でログインし直してください。ログイン時の scope 要求は /api/auth/login が行い、Supabase の Google provider の設定が email/profile のままだと Drive の token は出ません)',
+      error: 'このログインは Google の Drive のファイル情報を読める権限を持っていません(Google でログインし直してください。ログイン時の scope 要求は /api/auth/login が行い、Google Cloud の OAuth 同意画面に drive.metadata.readonly が必要です)',
     }
   }
 

@@ -7,6 +7,9 @@
  * 見えた(実測: PTA ドライブの全フォルダが並んでいた)。ユーザのトークンなら「そのユーザが見ているもの」
  * だけが候補になる(登録・取り込みは引き続きサービスアカウントが読む = 共有されていないものは失敗する)。
  *
+ * - scope は**メタデータのみ**(`drive.metadata.readonly` = `shared/utils/auth.ts` の `GOOGLE_OAUTH_SCOPES`)。
+ *   ここで読むのは id / 名前 / mimeType / 更新日時 / webViewLink / parents だけで、シートの中身は読まない
+ *   (= 最小の権限。内容をダウンロードできる `drive.readonly` は要求しない)
  * - googleapis は使わない(`googleSheets.ts` と同じ理由: Workers で Node 依存が重い/相性の問題)
  * - PTA のファイルは**共有ドライブ**側にあるので `supportsAllDrives` / `includeItemsFromAllDrives` を付ける
  *   (無いと一覧が空になる)
