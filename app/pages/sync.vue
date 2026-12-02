@@ -141,23 +141,31 @@ async function browseFiles(): Promise<void> {
   }
 }
 
-/** フォルダの中に入る(一覧を作り直す。選ばなかったままでも ID 欄は変わらない)。 */
+/**
+ * フォルダ(または共有ドライブ)の中に入る(一覧を作り直す。選ばなかったままでも ID 欄は変わらない)。
+ * **検索語は払う**: 検索語が残るとその語に一致する項目しか出ないので、検索で出した共有ドライブや
+ * フォルダを開くと中身が見えない(実測: 「日野学園」で検索して「日野学園PTAドライブ」を開いたら空)。
+ * Drive の UI も階層を移動すると検索語を解くので同じ扱いにする。
+ */
 async function openFolder(folder: DriveFolderEntry): Promise<void> {
   driveFolderId.value = folder.id
+  driveSearch.value = ''
   await browseFiles()
 }
 
-/** 根(共有されている全体)に戻る。 */
+/** 根(マイドライブの直下 + 共有されている項目)に戻る。検索語も解く。 */
 async function backToRoot(): Promise<void> {
   driveFolderId.value = null
+  driveSearch.value = ''
   await browseFiles()
 }
 
-/** パンクリンクの n番目のフォルダに戻る(その階層の一覧を作り直す)。 */
+/** パンクリンクの n番目の位置に戻る(その階層の一覧を作り直す。検索語も解く)。 */
 async function backToCrumb(index: number): Promise<void> {
   const hit = drivePath.value[index]
   if (!hit) return
   driveFolderId.value = hit.id
+  driveSearch.value = ''
   await browseFiles()
 }
 
@@ -620,10 +628,15 @@ const workingSourceId = computed(() => activeSourceId.value)
             {{ browsing ? '読み込み中…' : 'ファイルを探す' }}
           </button>
         </div>
+        <!-- 読み込み中は行を伏せて「動いている」ことが分かるようにする(実測: フォルダをクリックすると
+             変化が無く、動いているか分からなかった)。古い一覧が残っていると「効かない」に見える -->
+        <div v-if="browsing" class="loading">
+          <span class="spinner" aria-hidden="true"></span>一覧を読み込み中…
+        </div>
         <p class="muted">
           一覧は<strong>このログイン(Google)の権限</strong>で見える範囲です(<strong>ファイルの情報と共有ドライブの名前だけ</strong>読み、シートの中身は読みません)。あなたの Drive で見えないものは候補に出ません。選んだシートをアプリが読めるかは下の「共有を確認」で見ます
         </p>
-        <p class="muted">▸ はフォルダ(<strong>タップで中に入る</strong>)、◆ は共有ドライブ。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
+        <p class="muted">▸ はフォルダ(<strong>タップで中に入る</strong>)、◆ は共有ドライブ。階層を移動すると<strong>検索語は解れます</strong>(検索語が残るとその語に一致するものしか出ない)。行を選ぶと ID 欄に写るのはスプレッドシートだけです</p>
         <!-- メールアドレスは折り返されない token なので、本文と同じ行に置くと画面幅を超えて
              ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
         <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
@@ -631,14 +644,22 @@ const workingSourceId = computed(() => activeSourceId.value)
              (Drive の files.list は親の条件を付けないと全階層を返すので、階層の入口は親の形で決める)。
              フォルダ行は「名前」が出るので、自動作成された識別子のような名前が IDのように見える
              (実測: 32文字の16進のような名前のフォルダが並んでいた) = 群と種類を明示する -->
-        <div v-for="(g, gi) in driveGroups" :key="gi" class="group">
+        <div v-if="!browsing" v-for="(g, gi) in driveGroups" :key="gi" class="group">
           <p class="group-label">
             {{ g.label || 'この場所の中' }}<span class="muted">({{ g.folders.length }}フォルダ / {{ g.files.length }}シート)</span>
           </p>
           <div v-if="g.folders.length" class="folders">
-            <button v-for="d in g.folders" :key="d.id" class="folder" type="button" :title="d.id" @click="openFolder(d)">
+            <button
+              v-for="d in g.folders"
+              :key="d.id"
+              class="folder"
+              :class="{ active: d.id === driveFolderId }"
+              type="button"
+              :title="d.id"
+              @click="openFolder(d)"
+            >
               <span class="folder-mark">{{ d.kind === 'drive' ? '◆' : '▸' }}</span><span class="fname">{{ d.name }}</span>
-              <span v-if="d.kind === 'drive'" class="file-place">共有ドライブ</span>
+              <span class="file-place">{{ d.kind === 'drive' ? '共有ドライブ' : '中に入る' }}</span>
             </button>
           </div>
           <div v-if="g.files.length" class="files">
@@ -919,6 +940,31 @@ const workingSourceId = computed(() => activeSourceId.value)
   color: var(--accent, #38bdf8);
 }
 
+/* 読み込み中の表示(クリックが効いていることを見せる)。行は伏せる = 古い一覧が残って「効かない」に見えない */
+.loading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 13px;
+  color: var(--muted, #94a3b8);
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #334155;
+  border-top-color: var(--accent, #38bdf8);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* 群の見出し(マイドライブの直下 / 共有されている項目 / 共有ドライブ)。行の名前が IDのように見えるのを防ぎ、種類を明確にする */
 .group-label {
   margin: 10px 0 4px;
@@ -970,6 +1016,19 @@ const workingSourceId = computed(() => activeSourceId.value)
 .file.active {
   border-color: var(--accent, #38bdf8);
   background: #1e293b;
+}
+
+/* 現在開いているフォルダ行(パンクリンクと対応して「ここにいる」が見える) */
+.folder.active {
+  border-color: var(--accent, #38bdf8);
+  background: #1e293b;
+}
+
+/* タップできることを示す(実測: クリック感が無かった) */
+.folder:hover,
+.file:hover {
+  border-color: var(--accent, #38bdf8);
+  cursor: pointer;
 }
 
 .fname {
