@@ -625,11 +625,16 @@ const workingSourceId = computed(() => activeSourceId.value)
              ページ全体の横スクロールになる(実測)。1行目に独立で置く = 本文は折り返されない -->
         <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
         <!-- フォルダを先に並べる(タップで中に入る = 同名のシートを場所で選べる) -->
+        <!-- 群の見出し。フォルダ行は「名前」が出るので、自動作成された識別子のような名前が
+             IDのように見える(実測: 32文字の16進のような名前のフォルダが並んでいた)。
+             種類を明示して、IDのように見える行がフォルダであることを分かるようにする -->
+        <p v-if="driveFolders.length" class="group-label">フォルダ {{ driveFolders.length }}件(タップで中に入る)</p>
         <div v-if="driveFolders.length" class="folders">
-          <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" @click="openFolder(d)">
+          <button v-for="d in driveFolders" :key="d.id" class="folder" type="button" :title="d.id" @click="openFolder(d)">
             <span class="folder-mark">▸</span><span class="fname">{{ d.name }}</span>
           </button>
         </div>
+        <p v-if="driveFiles.length" class="group-label">スプレッドシート {{ driveFiles.length }}件(選ぶと下の ID 欄に写ります)</p>
         <div v-if="driveFiles.length" class="files">
           <button
             v-for="f in driveFiles"
@@ -905,6 +910,14 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .folder-mark {
   color: var(--accent, #38bdf8);
+}
+
+/* 群の見出し(フォルダ / スプレッドシート)。行の名前が IDのように見えるのを防ぎ、種類を明確にする */
+.group-label {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  letter-spacing: 0.04em;
 }
 
 /* 共有されていないときの案内(アプリが読めない = 取り込みは失敗する)。共有導線を目立たせる */
