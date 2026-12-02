@@ -76,11 +76,11 @@ const AUTO_DATASET_NAME_RE = /^新しいデータセット \d+$/
 
 const browsing = ref(false)
 const driveSearch = ref('')
-/** 作業中のフォルダ/共有ドライブ(null = 根)。 */
+/** 作業中のフォルダ/共有ドライブ(null = ルート `/`)。 */
 const driveFolderId = ref<string | null>(null)
-/** 根から現在の位置までの名前列(パンクリンク。server が返したパスを写す)。 */
+/** ルート `/` から現在の位置までの名前列(パンクリンク。server が返したパスを写す)。 */
 const drivePath = ref<DriveFolderEntry[]>([])
-/** 群ごとの一覧(根: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群)。 */
+/** 群ごとの一覧(ルート `/`: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群)。 */
 const driveGroups = ref<DriveGroup[]>([])
 const driveNote = ref<string | null>(null)
 /** 一覧から選んだファイル(ID 欄を直接編集すると消える = 表示は現在の ID に従う)。 */
@@ -106,7 +106,7 @@ watch(resolvedSpreadsheetId, (id) => {
  * 現在の位置の一覧を出す(`GET /api/drive-files?folder=&search=`)。
  * **このログイン中のユーザの Google 権限**で読む = そのユーザが Drive で見ているものだけが候補
  * (サービスアカウントの権限で読むと、共有されているものすべてが見えて漏れる)。
- * 根は3群: **マイドライブの直下** / **共有されている項目**(Shared with me)/ **共有ドライブ**。
+ * ルート `/` は3群: **マイドライブの直下** / **共有されている項目**(Shared with me)/ **共有ドライブ**。
  * フォルダ(名前順)を先、シート(更新日時新しい順)を後に並べる。シートには親フォルダのパスが付く
  * = 同名のシートが見分けられる(実運用で「チケット」の同名が多数あり、名前だけでは選べなかった)。
  * 失敗は `driveNote` に出すだけ(API は落ちない = 下の ID/リンクの手入力はそのまま使える)。
@@ -127,7 +127,7 @@ async function browseFiles(): Promise<void> {
     drivePath.value = res.path
     const counts = res.groups.map((g) => `${g.label || 'この場所'}: ${g.folders.length + g.files.length}件`)
     const total = res.groups.reduce((n, g) => n + g.folders.length + g.files.length, 0)
-    const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '根(マイドライブの直下 + 共有されている項目)'
+    const where = res.path.length ? `"${res.path[res.path.length - 1]?.name}" の中` : '/(マイドライブの直下 + 共有されている項目)'
     driveNote.value = res.ok
       ? total === 0
         ? `${where}にフォルダもシートがありません${res.search ? ` (検索: "${res.search}")` : ''} — このログインの Google 権限で見える範囲が空です(共有されていないシートは候補に出ません)`
@@ -153,7 +153,7 @@ async function openFolder(folder: DriveFolderEntry): Promise<void> {
   await browseFiles()
 }
 
-/** 根(マイドライブの直下 + 共有されている項目)に戻る。検索語も解く。 */
+/** ルート `/`(マイドライブの直下 + 共有されている項目)に戻る。検索語も解く。 */
 async function backToRoot(): Promise<void> {
   driveFolderId.value = null
   driveSearch.value = ''
@@ -604,9 +604,9 @@ const workingSourceId = computed(() => activeSourceId.value)
       />
 
       <div class="browser">
-        <!-- 階層の位置(パンクリンク)。根 = 「全体」(このログインの Google 権限で見える範囲) -->
+        <!-- 階層の位置(パンクリンク)。ルート `/` = このログインの Google 権限で見える最上位 -->
         <div class="crumbs">
-          <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">根</button>
+          <button class="chip" :class="{ active: driveFolderId === null }" type="button" @click="backToRoot">/</button>
           <button
             v-for="(c, i) in drivePath"
             :key="c.id"
@@ -633,7 +633,7 @@ const workingSourceId = computed(() => activeSourceId.value)
         <div v-if="browsing" class="loading">
           <span class="spinner" aria-hidden="true"></span>一覧を読み込み中…
         </div>
-        <!-- 群の見出し。根は「マイドライブの直下 / 共有されている項目 / 共有ドライブ」に分ける
+        <!-- 群の見出し。ルート `/` は「マイドライブの直下 / 共有されている項目 / 共有ドライブ」に分ける
              (Drive の files.list は親の条件を付けないと全階層を返すので、階層の入口は親の形で決める)。
              フォルダ行は「名前」が出るので、自動作成された識別子のような名前が IDのように見える
              (実測: 32文字の16進のような名前のフォルダが並んでいた) = 群と種類を明示する -->
@@ -667,7 +667,7 @@ const workingSourceId = computed(() => activeSourceId.value)
               @click="pickFile(f)"
             >
               <span class="fname">{{ f.name }}</span>
-              <!-- 場所(親フォルダのパス)。同名のシートが並ぶとき、これが区別の根になる。
+              <!-- 場所(親フォルダのパス)。同名のシートが並ぶとき、これが区別の決め手になる。
                    長いパスは末尾2段だけ出す(title に全体) = 候補行が縦に膨らまない -->
               <span v-if="f.folderPath" class="file-place" :title="f.folderPath">{{ drivePathLabel(f.folderPath) }}</span>
               <span v-if="f.modifiedTime" class="muted">{{ formatJst(f.modifiedTime) }}</span>

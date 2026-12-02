@@ -16,7 +16,7 @@
  * - PTA のファイルは**共有ドライブ**側にあるので `supportsAllDrives` / `includeItemsFromAllDrives` を付ける
  *   (無いと一覧が空になる)
  * - Drive API がプロジェクトで有効でないと 403/400 が返る → 呼び出し側は ok:false で案内する
- * - 親フォルダの名前は id ごとに `files.get` で引き、根までのパスを作る(Drive の batch get は
+ * - 親フォルダの名前は id ごとに `files.get` で引き、ルート `/` までのパスを作る(Drive の batch get は
  *   ids を無視して一覧を返すので使えない = 実測)。親が読めないパスはそこで打ち切る。
  */
 
@@ -43,11 +43,11 @@ const DRIVE_DRIVES_API = 'https://www.googleapis.com/drive/v3/drives'
 
 /** 一覧の最大件数(フォルダ・シートそれぞれ。画面の候補は上位のみ = 絞り込みの案内用)。Drive 側は 1000。 */
 export const DRIVE_LIST_MAX = 50
-/** 根のスキャンで引くフォルダの上限(共有の最上位を親の形で判定するため、階層を問わず広めに引く)。 */
+/** ルート `/` のスキャンで引くフォルダの上限(共有の最上位を親の形で判定するため、階層を問わず広めに引く)。 */
 export const DRIVE_FOLDER_SCAN_MAX = 300
-/** 根のスキャンで引くシートの上限(更新日時新しい順。深い階層のシートは群分けで落とす)。 */
+/** ルート `/` のスキャンで引くシートの上限(更新日時新しい順。深い階層のシートは群分けで落とす)。 */
 export const DRIVE_SHEET_SCAN_MAX = 150
-/** 根に出す共有ドライブの上限(PTA は数ドライブ。画面の膨張を防ぐ)。 */
+/** ルート `/` に出す共有ドライブの上限(PTA は数ドライブ。画面の膨張を防ぐ)。 */
 export const DRIVE_DRIVES_MAX = 10
 /** 親フォルダをたどる上限 hop(実運用の深さ 3〜4 程度まで。それ先は読めないパスとして扱う)。 */
 export const DRIVE_PATH_MAX_HOPS = 3
@@ -87,7 +87,7 @@ async function driveGet(token: string, params: URLSearchParams): Promise<{ files
 }
 
 /**
- * 共有ドライブの一覧(`drives.list`)。根の画面の「共有ドライブ」群に使う。
+ * 共有ドライブの一覧(`drives.list`)。ルート `/` の画面の「共有ドライブ」群に使う。
  * 失敗(権限が無い/Drive API の共有ドライブ無効)は**空**にする = マイドライブと共有項目の一覧は
  * そのまま動く(一覧全体を落とさない)。
  */
@@ -148,7 +148,7 @@ async function folderInfoMap(token: string, ids: string[]): Promise<Map<string, 
   return out
 }
 
-/** 親 id の列を根からの名前列(`ひのまつり / 2026 申込`)にする。親が無い/読めないときは null。 */
+/** 親 id の列をルート `/` からの名前列(`ひのまつり / 2026 申込`)にする。親が無い/読めないときは null。 */
 function folderPathOf(parents: string[], info: Map<string, DriveParentInfo>): string | null {
   const names: string[] = []
   const seen = new Set<string>()
@@ -164,7 +164,7 @@ function folderPathOf(parents: string[], info: Map<string, DriveParentInfo>): st
 }
 
 /**
- * 現在の位置の breadcrumb(根 → 現在の位置)。
+ * 現在の位置の breadcrumb(ルート `/` → 現在の位置)。
  * 共有ドライブの直下を開いたときは `drives` の名前を使う(`files.get` はドライブ id を読めない = 実測)。
  * 読めないフォルダは空列になる(画面は「(このフォルダは読めません)」を出す)。
  */
@@ -188,11 +188,11 @@ async function breadcrumbOf(token: string, folderId: string, drives: DriveFolder
 }
 
 export interface DriveListing {
-  /** 現在のフォルダ(根は null) */
+  /** 現在のフォルダ(ルート `/` は null) */
   folder: DriveFolderEntry | null
-  /** 根から現在の位置までの名前列(パンクリンク) */
+  /** ルート `/` から現在の位置までの名前列(パンクリンク) */
   path: DriveFolderEntry[]
-  /** 群ごとの一覧(根: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群) */
+  /** 群ごとの一覧(ルート `/`: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: 1群) */
   groups: DriveGroup[]
   /** Drive 側に次のページがある(どれかの群が上位のみ = 絞り込みの案内用) */
   truncated: boolean
@@ -261,9 +261,9 @@ function folderEntries(rows: DriveRaw[], listedIds: Set<string>, driveIds: Set<s
 
 /**
  * ファイルブラウザの一覧。
- * - `folderId` 未指定 = **根**: ユーザのマイドライブの直下(`'root' in parents`)/ このユーザに共有されている
- *   項目(`'me' in permissions`)/ 共有ドライブ(`drives.list`)の3群。Drive の `files.list` は親の条件を
- *   付けないと**すべての階層**を返す(実測で深い階層のフォルダが先頭に来た)ので、根は親の形で群を分ける。
+ * - `folderId` 未指定 = **ルート `/`**: マイドライブの直下(`'root' in parents`)、共有部分の最上位(スキャンで判定)、
+ *   共有ドライブ(`drives.list`)の3群。Drive の `files.list` は親の条件を
+ *   付けないと**すべての階層**を返す(実測で深い階層のフォルダが先頭に来た)ので、ルート `/` は親の形で群を分ける。
  * - `folderId` を渡すと**そのフォルダ(または共有ドライブ)の中**だけ(`'<id>' in parents`)。
  * - シートの `folderPath` は同名のシートを見分けるために使う(実運用で「チケット」同名が多数あった)。
  * - `token` は**ユーザの Drive トークン**(サービスアカウントのトークンで読まない = 漏れ防止)。
@@ -346,7 +346,7 @@ export async function listDriveEntries(
     }
   }
 
-  // 根: 3群。`'me' in permissions` / `'me' in sharers` は Drive API v3 が 400 Invalid Value で拒否する(実測)ので、
+  // ルート `/`: 3群。`'me' in permissions` / `'me' in sharers` は Drive API v3 が 400 Invalid Value で拒否する(実測)ので、
   // 共有の最上位は「親の条件なしの広い一覧」から親の形で判定する(`driveEntrySection`)。
   // GET は4本(マイドライブ直下のフォルダ/シート + 全階層スキャンのフォルダ/シート)+ drives.list(共有ドライブ名)。
   const drives = await sharedDriveList(token)

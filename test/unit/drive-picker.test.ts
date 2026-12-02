@@ -77,7 +77,7 @@ describe('driveSheetQuery / driveFolderQuery(フォルダをたどる一覧の D
 })
 
 describe('drivePathLabel(候補行に出す場所)', () => {
-  it('長いパスは末尾の2段だけ残す(根の名前は共通なので情報価値がない)', () => {
+  it('長いパスは末尾の2段だけ残す(最上位側の名前は共通なので情報価値がない)', () => {
     const path = '日野学園PTAドライブ / イベント管理 / 04.ひのまつり / 2026ひのまつり / チケット配布キット'
     expect(drivePathLabel(path)).toBe('…/2026ひのまつり/チケット配布キット')
     expect(drivePathLabel('イベント管理 / 04.ひのまつり')).toBe('イベント管理 / 04.ひのまつり')
@@ -100,7 +100,7 @@ describe('driveChildrenOf(親の条件が利かないときのフォールバッ
   })
 })
 
-describe('driveEntrySection(根の画面の群分け)', () => {
+describe('driveEntrySection(ルート `/` の画面の群分け)', () => {
   const driveIds = new Set(['driveIdXYZ'])
   const listed = new Set(['folderRootA', 'sharedTopB', 'driveIdXYZ'])
 
@@ -126,7 +126,7 @@ describe('driveEntrySection(根の画面の群分け)', () => {
   })
 })
 
-describe('根の群の Drive クエリ(マイドライブ直下 / 共有されている項目)', () => {
+describe('ルート `/` の群の Drive クエリ(マイドライブ直下 / 共有されている項目)', () => {
   it('マイドライブの直下は parents に root を要求する(files.list は親の条件無しだと全階層を返す)', () => {
     expect(driveMyRootFolderQuery('')).toBe("mimeType = 'application/vnd.google-apps.folder' and 'root' in parents")
     expect(driveMyRootSheetQuery('チケット')).toBe(
