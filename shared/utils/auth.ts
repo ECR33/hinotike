@@ -31,6 +31,17 @@ export function isSafeLocalPath(p: unknown): p is string {
 }
 
 /** URL / UI に載せる固定エラーコード。内部メッセージは画面に露出しない。 */
+/**
+ * Google OAuth で要求する scope。**Drive の読み取り**(`drive.readonly`)。
+ * `/sync` のファイルブラウザの一覧はログインユーザの Drive 権限で読む(`server/utils/googleUser.ts`)ので、
+ * ログイン時にこの scope を要求する。Supabase の provider 既定(email/profile)に GoTrue は要求した
+ * scopes を**追加する**(実測: authorize の URL が `scope=email+profile+https://www.googleapis.com/auth/drive.readonly`)
+ * = ダッシュボードの scope 編集は不要。ただし Google Cloud 側の OAuth 同意画面がこの scope を
+ * 持っていないクライアントだと、Google の承認画面でエラーになる(同意画面の API scopes に追加)。
+ * 取り込み・書き戻しはサービスアカウントが読むので、この scope は一覧(候補出し)だけが必要。
+ */
+export const GOOGLE_OAUTH_SCOPES = 'https://www.googleapis.com/auth/drive.readonly'
+
 export const AUTH_ERROR_CODES = [
   'access_denied',
   'no_code',

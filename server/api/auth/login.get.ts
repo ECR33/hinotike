@@ -1,6 +1,6 @@
 import { sendRedirect, getHeader } from 'h3'
 import { serverSupabaseClient } from '#supabase/server'
-import { isSafeLocalPath, publicOrigin } from '#shared/utils/auth'
+import { isSafeLocalPath, publicOrigin, GOOGLE_OAUTH_SCOPES } from '#shared/utils/auth'
 
 /**
  * Google OAuth の開始。ログイン開始はサーバー側で行う(ブラウザ client は使わない)。
@@ -30,7 +30,16 @@ export default defineEventHandler(async (event) => {
   const supabase = await serverSupabaseClient(event)
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
-    options: { redirectTo, skipBrowserRedirect: true },
+    options: {
+      redirectTo,
+      skipBrowserRedirect: true,
+      // `/sync` のファイルブラウザは**このユーザの Drive 権限**で一覧を作るので、ログイン時に
+      // Drive の読み取り scope を要求する。Supabase の provider 設定(email/profile)に GoTrue は
+      // この scopes を**追加する**(実測: authorize の URL が `scope=email+profile+...drive.readonly` になった)
+      // = ダッシュボードで scope を編集しなくてもよい。Google の同意画面がこの scope を持っていない
+      // OAuth クライアントだと、Google 側で承認エラーになる(Google Cloud の OAuth 同意画面の API scopes に追加)。
+      scopes: GOOGLE_OAUTH_SCOPES,
+    },
   })
 
   if (error || !data?.url) {

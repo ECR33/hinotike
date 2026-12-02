@@ -9,9 +9,12 @@ import { serverSupabaseClient } from '#supabase/server'
  * 候補に出て、一般ユーザに公開していないシートまで読めた(共有設定の範囲がアプリの意図より広い)。
  * ユーザのトークンなら「そのユーザが Drive で見ているもの」だけが候補になる。
  *
- * null の場合(Google OAuth 以外のログイン / Drive の scope が未追加)は、呼び出し側が案内を出す:
+ * null の場合(Google OAuth 以外のログイン / Drive の scope が無い)は、呼び出し側が案内を出す:
  * - dev の password ログイン(`/api/auth/dev-login`)は provider_token を持たない
- * - Supabase の Google provider の scope に `drive.readonly` が無いと Drive の呼びは 403 になる
+ * - ログイン時の scope 要求は `server/api/auth/login.get.ts`(共有定数 `GOOGLE_OAUTH_SCOPES` = Drive の読み取り)。
+ *   Supabase の provider 既定(email/profile)に GoTrue はこの要求を追加するのでダッシュボードの編集は不要
+ *   (実測: authorize の URL が `scope=email+profile+…drive.readonly`)。Google Cloud の OAuth 同意画面が
+ *   この scope を持っていないクライアントだと、Google の承認画面でエラーになる = 同意画面側の設定が必要
  * トークンは**保存せず**、リクエスト内で使い捨てる(DB に置かない)。
  */
 export async function userDriveToken(event: H3Event): Promise<string | null> {
