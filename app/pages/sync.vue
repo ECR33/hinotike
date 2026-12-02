@@ -957,21 +957,6 @@ const workingSourceId = computed(() => activeSourceId.value)
   color: var(--muted, #94a3b8);
 }
 
-/* 説明は折りたたみ(一覧の後)。検索結果を先にし、説明が縦の場所を取らない */
-.notes {
-  margin-top: 10px;
-  border: 1px solid #223049;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--muted, #94a3b8);
-}
-
-.notes summary {
-  cursor: pointer;
-  color: var(--accent, #38bdf8);
-}
-
 .spinner {
   width: 14px;
   height: 14px;

@@ -138,3 +138,16 @@
 4. ログイン/ログアウトをサーバ側 1 系統に統一(P0-2)、`requireRegisteredUser(event)` 共通化(P1-3)。
 5. `users` を email 事前登録 + `link_my_user()` に変更(P1-6)+ ドメイン制限。RLS 関数化(P1-7)。
 6. health API / 設定検証 / テスト(P2)。
+
+## 4. トップ画面の縦スクロール(実測の修正)
+
+`/` をリロードすると縦スクロールが出る(ログイン直後の SPA 表示では出ない)という報告。原因は高さの積み上げ:
+`app/app.vue` の `.page` が固定の bottom navigation ぶんの下端を **90px** 確保していた(バーの実測高は 72px)上、
+トップ画面が「説明のカード + ログインのカード」の2枚を常時展開していた。短いウィンドウ(iOS standalone や分割表示)では
+合計が viewport を超えてスクロールになった。SPA 表示で出ないのは、ログイン直後だと描画が「ログイン済み」の短い分岐になるため。
+
+修正(`app/app.vue` / `app/pages/index.vue`):
+- `.page` の下端確保を `calc(80px + env(safe-area-inset-bottom))` に縮める(バー 72px + 余裕 8px)。
+- トップ画面は**主動作を先**に出し、説明は `<details class="notes">`(既定で閉じる)に折りたたむ。`.notes` は共通スタイル(app.vue)。
+- 実測: 390x390 で初回もリロードも縦スクロールなし(未ログイン/ログイン済み)、320/390/640 幅で横はみ出しなし、
+  最下端の要素がバーに重ならないことを全ページ(`/login`・`/scan`・`/items`・`/sync`・`/records`・`/share`・`/register`・`/purge`・`/revoke`・`/unauthorized`)で確認。

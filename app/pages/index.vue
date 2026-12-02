@@ -28,13 +28,8 @@ const supabaseConfigured = Boolean(config.public?.supabase?.url && config.public
 
     <div v-if="authError" class="error card">{{ authError }}</div>
 
-    <div class="card">
-      <p class="muted">
-        QRコードを読み取り、Supabase（Google Spreadsheet からインポートしたデータ）を
-        照会して結果を表示します。トップページは認証不要です。
-      </p>
-    </div>
-
+    <!-- 主動作を先に出す。説明は1行にまとめ、2枚目のカードを畳む(実測の指摘: リロードで縦スクロールが
+        出る = 固定の bottom navigation ぶんの下端確保(90px) + 2枚のカードで画面高を超えていた)。 -->
     <div class="card">
       <template v-if="me.authenticated && me.authorized">
         <p class="muted">{{ me.email }} でログイン済み</p>
@@ -47,16 +42,24 @@ const supabaseConfigured = Boolean(config.public?.supabase?.url && config.public
       </template>
 
       <template v-else>
-        <p class="muted">
-          QR読み取り・結果表示には Google認証 + usersテーブルへの事前登録が必要です。
-        </p>
         <!-- 素の a href の意味は保つ(GoogleLoginButton が preventDefault+location.href でサーバーリダイレクトへ):
              SPAルーティングを通さず OAuth に進む。クリック後スピナーで進行中を示す -->
         <GoogleLoginButton :href="loginHref" />
+        <p class="muted">QR読み取りには Google認証 + usersテーブルへの事前登録が必要です。</p>
         <p v-if="!supabaseConfigured" class="error">
           .env に Supabase の URL / key を設定してください。
         </p>
       </template>
     </div>
+
+    <!-- 説明は折りたたみ。常時展開すると短いウィンドウ(iOS の standalone / 分割表示)で
+        bottom nav ぶんの下端確保と合わせて viewport を超え、縦スクロールが出た(実測) -->
+    <details class="notes">
+      <summary>このアプリについて</summary>
+      <p class="muted">
+        QRコードを読み取り、Supabase（Google Spreadsheet からインポートしたデータ）を
+        照会して結果を表示します。トップページは認証不要です。
+      </p>
+    </details>
   </div>
 </template>

@@ -34,9 +34,11 @@ html, body {
 .page {
   max-width: 640px;
   margin-inline: auto;
-  /* bottom navigation(fixed)にコンテンツが隠れないように下端を確保する
-     (バーの実高度 ≒ 62px + ノッチ/ホームバーの安全領域ぶん)。 */
-  padding: 16px 16px calc(90px + env(safe-area-inset-bottom));
+  /* bottom navigation(fixed)にコンテンツが隠れないように下端を確保する。
+     バーの実測高さは 72px(padding 6px + 行 60px)なので、90px の Reservation は過大で
+     画面高が viewport を超える原因になった(実測: 短いウィンドウで縦スクロールが出る)。
+     ノッチ/ホームバーの安全領域ぶん(env)も足す = バーと同じ下端確保。 */
+  padding: 16px 16px calc(80px + env(safe-area-inset-bottom));
 }
 
 .card {
@@ -110,4 +112,23 @@ h1 { font-size: 22px; margin: 12px 0; }
 h2 { font-size: 18px; margin: 12px 0 8px; }
 .muted { color: var(--muted); font-size: 14px; }
 .error { color: var(--danger); font-size: 14px; }
+
+/* 説明の折りたたみ(共通)。本体のコンテンツを先にし、説明は縦の場所を取らない */
+.notes {
+  margin: 0 0 16px;
+  border: 1px solid #223049;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.notes summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.notes .muted {
+  margin: 6px 0 0;
+}
 </style>
