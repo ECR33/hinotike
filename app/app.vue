@@ -132,6 +132,21 @@ html, body {
 h1 { font-size: 22px; margin: 6px 0; }
 h2 { font-size: 18px; margin: 12px 0 8px; }
 .muted { color: var(--muted); font-size: 14px; }
+/* 本文の中の情報リンク。既定の青は小さい文字だと筆画が潰れて読めない(実測の指摘)ので、
+   高コントラスト + 下線 + やや大きい文字に固定する(`.btn` は別の形なので触らない)。 */
+a:not(.btn):not(.nav-item):not(.menu-item) {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+a:not(.btn):not(.nav-item):not(.menu-item):hover,
+a:not(.btn):not(.nav-item):not(.menu-item):focus-visible {
+  color: #7dd6f5;
+}
+
 .error { color: var(--danger); font-size: 14px; }
 
 /* 説明の折りたたみ(共通)。本体のコンテンツを先にし、説明は縦の場所を取らない */
