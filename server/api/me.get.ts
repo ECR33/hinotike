@@ -1,6 +1,4 @@
 import { serverSupabaseClient, serverSupabaseUser } from '#supabase/server'
-import { hasDriveBrowseScope } from '#shared/utils/auth'
-import { googleTokenScope } from '../utils/googleUser'
 
 /**
  * 現在の認証状態と、users テーブルへの紐付け有無を返す。
@@ -29,7 +27,7 @@ export default defineEventHandler(async (event) => {
   const supabase = await serverSupabaseClient(event)
   const { data, error } = await supabase
     .from('users')
-    .select('id, email, name, can_purge, can_manage_dataset, revoked_at')
+    .select('id, email, name, can_purge, revoked_at')
     .eq('auth_user_id', uid)
     .maybeSingle()
 
@@ -37,13 +35,6 @@ export default defineEventHandler(async (event) => {
     console.error('[me] users lookup:', error.message)
     throw createError({ statusCode: 500, statusMessage: 'users lookup failed' })
   }
-
-  // Drive のブラウザ scope(`drive.metadata.readonly`)が立っているか(Google の tokeninfo で聞く)。
-  // 通常ログインは Drive の scope を要求しないので、未昇格は false = /sync は「昇格」の導線を出す。
-  // tokeninfo が失敗したときは false とする(実際の権限の有無は Drive API の 403 が最終判定になる)。
-  const { data: sessionData } = await supabase.auth.getSession()
-  const providerToken = typeof sessionData.session?.provider_token === 'string' ? sessionData.session.provider_token : null
-  const driveScope = providerToken ? hasDriveBrowseScope(await googleTokenScope(providerToken)) : false
 
   return {
     authenticated: true,
@@ -53,8 +44,5 @@ export default defineEventHandler(async (event) => {
     uid,
     // 端末データの消去指示・リボークを出せるか(0011/0012。revoked 利用者は false)
     canPurge: data?.can_purge === true && data.revoked_at == null,
-    // データセットの管理(スプレッドシートの登録・取り込み)ができるか(0014。revoked 利用者は false)
-    canManageDataset: data?.can_manage_dataset === true && data.revoked_at == null,
-    driveScope,
   }
 })

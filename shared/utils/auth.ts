@@ -19,16 +19,6 @@ export interface MeState {
    * 未認証・未登録・オフラインフォールバックは undefined(false 扱い)。
    */
   canPurge?: boolean
-  /**
-   * データセット(スプレッドシートの登録・取り込み)を管理できる利用者か(0014 の users.can_manage_dataset)。
-   * `/sync` のファイルブラウザは**この利用者だけ**に出す(スキャンだけの大多数は Drive の権限を昇格しない)。
-   */
-  canManageDataset?: boolean
-  /**
-   * このセッションの Google トークンが Drive のブラウザ scope(`drive.metadata.readonly`)を持つか。
-   * サーバは `tokeninfo` で確認して載せる(`server/api/me.get.ts`)。不明は undefined(false 扱い)。
-   */
-  driveScope?: boolean
 }
 
 /**
@@ -40,44 +30,13 @@ export function isSafeLocalPath(p: unknown): p is string {
   return typeof p === 'string' && p.startsWith('/') && !p.startsWith('//') && !p.startsWith('/\\')
 }
 
-/** URL / UI に載せる固定エラーコード。内部メッセージは画面に露出しない。 */
 /**
- * Google OAuth の scope。**通常ログインは Drive の権限を要求しない**(Supabase の provider 既定 =
- * openid / email / profile のみ)。大多数のユーザは設定済みの状態で QR をスキャンするだけで、
- * Drive のファイル一覧を読む必要が無いので、Drive の scope を全員に配らない(実測の指摘)。
- * Drive の一覧が必要なのは `/sync` のデータセット設定だけ = **昇格ラウンド**で要求する
- * (`/api/auth/login?scope=…`。Google は incremental authorization で、承認済み scope を再同意せず
- * 足りない分だけ同意する)。
+ * Google OAuth の scope。**常に空 = Supabase の provider 既定(openid / email / profile)だけ**。
+ * Drive の scope は**要求しない**。シートの選択は Google Drive のアプリ(または Drive Web)で行い、
+ * シートへのリンクをこのアプリに貼り付ける運用にしたので、アプリ側がユーザの Drive を読む必要が無い
+ * (スキャンだけの大多数に Drive 権限を配らない。旧実装は `drive.readonly` を全員に要求していた = 削除)。
  */
 export const GOOGLE_OAUTH_SCOPES = ''
-
-/**
- * `/sync` のファイルブラウザに必要な**最小の** Drive scope。
- * `drive.metadata.readonly` = 「See information about your Google Drive files」で、
- * 名前・親(場所)・更新日時・webViewLink は読める(実測: `files.list` が 200 でこれらのフィールドを返す)。
- * **シートの中身は読まない**(取り込みはサービスアカウント側)。
- * `drives.list`(共有ドライブの名前)は読めない(実測: 403 Insufficient scopes) = 「共有ドライブ」群は
- * 出ないが、共有**フォルダ**をたどる運用では名前と階層が揃うので支障無い。
- */
-export const DRIVE_BROWSE_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly'
-
-/** `/api/auth/login` が受け付ける scope のホワイトリスト(それ以外は既定のログインになる)。 */
-export const OAUTH_SCOPE_ALLOWLIST: readonly string[] = [DRIVE_BROWSE_SCOPE]
-
-/** クエリの scope をホワイトリストで正規化する(通らなければ undefined = 既定のログイン)。 */
-export function safeOAuthScope(v: unknown): string | undefined {
-  return typeof v === 'string' && OAUTH_SCOPE_ALLOWLIST.includes(v) ? v : undefined
-}
-
-/**
- * `tokeninfo` が返す scope 文字列(space 区切り)に Drive ブラウズ scope が含まれるか。
- * 実測: `https://oauth2.googleapis.com/tokeninfo?access_token=…` は `scope` を返す
- * (例: `openid email profile https://www.googleapis.com/auth/drive.metadata.readonly`)。
- */
-export function hasDriveBrowseScope(scope: string | null | undefined): boolean {
-  if (typeof scope !== 'string') return false
-  return scope.split(/\s+/).includes(DRIVE_BROWSE_SCOPE)
-}
 
 export const AUTH_ERROR_CODES = [
   'access_denied',

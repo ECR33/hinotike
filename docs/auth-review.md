@@ -153,13 +153,20 @@
 - 内容高を絞る: `h1` の余白 12px→6px、`.card` の padding 16px→14px / margin-bottom 16px→12px、`.card p` の UA 既定 1em(上下)を 6px(先頭/末尾 0)に。未ログインの分岐にあった「事前登録が必要」の注記は折りたたみの説明に移す。
 - 実測: 320x300 でも初回・リロードとも縦スクロールなし(未ログイン 内容高 247px / ログイン済み 273px。修正前は 363px / 343px)、390x390 で全ページ縦スクロールなし or スクロールしても最下端がバーに重ならない、320/390/640 幅で横はみ出しなし。
 
-## 5. Drive の scope は「昇格」でしか立たない(0014)
+## 5. Drive の権限は要求しない(貼り付け運用)
 
-スキャンだけの大多数に Drive の権限を配らない(`drive.readonly` を全員に承認させていた問題)。
+スキャンだけの大多数に Drive の権限を配らない。シートの選択は **Google Drive のアプリ / Web** に任せて、
+「リンクをコピー」→ `/sync` の欄に**貼り付ける**運用にした(実測のユーザ指摘: スマホの階層ブラウズは
+PC のファイル一覧のよう見栄えが整わず探す手間が多い)。
 
-- **通常ログイン**: `/api/auth/login` は scope を要求しない(`GOOGLE_OAUTH_SCOPES` = 空 = Supabase の provider 既定 openid/email/profile)。Drive の権限は立たない。
-- **昇格ラウンド**: `/sync` の「Driveでファイルを探す(権限の昇格)」が `/api/auth/login?scope=drive.metadata.readonly&returnTo=/sync` に飛ぶ。Google は incremental authorization なので、承認済み scope を再同意せず足りない分だけ同意する。昇格 scope は `safeOAuthScope` のホワイトリスト(現在 `drive.metadata.readonly` のみ)。
-- **昇格したかの判定**: `https://oauth2.googleapis.com/tokeninfo?access_token=` が `scope` を返す(実測)→ `/api/me` の `driveScope`。tokeninfo が失敗しても、実際の権限の有無は Drive API の 403 が最終判定(`drive-files` が昇格案内に置き換える)。
-- **誰が使えるか**: `users.can_manage_dataset`(0014)。`GET /api/drive-files` と `/sync` のブラウザはこの利用者だけ。スキャンだけのユーザはブラウザ自体が出ない(ID/リンクの手入力は誰でも使える)。
-- **scope の範囲**: `drive.metadata.readonly` は名前・親(場所)・更新日時・webViewLink を読む(実測: `files.list` がこれらのフィールドを返す)。シートの中身は読まない。`drives.list`(共有ドライブ名)は 403 で読めない(実測)= 共有ドライブ群は出ないが、共有フォルダをたどる運用では支障無い。
-- **運用の手順**: 本番 DB に `supabase db push --linked`(0014)→ 管理者行だけ `users.can_manage_dataset = true`(この migration は `can_purge` の行を true にする)。Google Auth Platform の Data Access の Scopes に `drive.metadata.readonly` を追加(sensitive scope = 検証の再申請)。`drive.readonly` は昇格しない。
+- **ログインの scope**: `/api/auth/login` は scope を要求しない(`GOOGLE_OAUTH_SCOPES` = 空 = Supabase の
+  provider 既定 openid/email/profile)。Drive の権限は立たない。`server/api/auth/login.get.ts`。
+- **アプリが Drive API を打つ箇所は無い**(一覧・階層・共有の確認都做らない)。シートの中身は
+  **サービスアカウント**が読む(`server/utils/googleSheets.ts`)ので、ユーザの Drive トークンは使わない。
+  旧実装の `server/utils/googleUser.ts`(ユーザの `provider_token` と `tokeninfo` の scope 判定)、
+  `server/api/drive-files.get.ts`(管理権 + 昇格的認可)、`users.can_manage_dataset`(0014)は削除した。
+- **漏洩面の扱い**: 候補一覧を作らないので「サービスアカウントに共有されているものが全部見える」面は消える。
+  読み取りできるシートは共有設定そのものが決める = 貼り付けたリンクが読めるかだけを確認する
+  (`GET /api/sheet-names` の `reason` と `POST /api/sync-config` の保存前検証)。
+- **Google Cloud 側**: OAuth 同意画面の Data Access の Scopes に Drive の scope は**不要**
+  (openid/email/profile の既定で足りる)。`drive.readonly` / `drive.metadata.readonly` の検証申請は消える。

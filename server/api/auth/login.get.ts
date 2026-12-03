@@ -1,6 +1,6 @@
 import { sendRedirect, getHeader } from 'h3'
 import { serverSupabaseClient } from '#supabase/server'
-import { isSafeLocalPath, publicOrigin, safeOAuthScope, DRIVE_BROWSE_SCOPE } from '#shared/utils/auth'
+import { GOOGLE_OAUTH_SCOPES, isSafeLocalPath, publicOrigin } from '#shared/utils/auth'
 
 /**
  * Google OAuth の開始。ログイン開始はサーバー側で行う(ブラウザ client は使わない)。
@@ -33,12 +33,9 @@ export default defineEventHandler(async (event) => {
     options: {
       redirectTo,
       skipBrowserRedirect: true,
-      // **既定は Drive の scope を要求しない**(Supabase の provider 既定 = openid/email/profile)。
-      // 大多数のユーザは設定済みの状態で QR をスキャンするだけなので、Drive の権限を全員に配らない。
-      // `/sync` のファイルブラウザを開くときだけ `?scope=${DRIVE_BROWSE_SCOPE}` で**昇格ラウンド**になる
-      // (Google は incremental authorization で、承認済み scope を再同意せず足りない分だけ同意する)。
-      // 昇格 scope は `safeOAuthScope` のホワイトリストのみ通す(それ以外は既定のログイン)。
-      scopes: safeOAuthScope(query.scope),
+      // Drive の scope は要求しない(`GOOGLE_OAUTH_SCOPES` は空)。ファイル的选择は Drive アプリで行い、
+      // シートのリンクを貼り付ける運用 = ユーザの Drive をアプリが読む必要が無い。
+      scopes: GOOGLE_OAUTH_SCOPES || undefined,
     },
   })
 

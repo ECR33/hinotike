@@ -219,8 +219,33 @@ export async function sheetTitles(spreadsheetId: string, token: string): Promise
 }
 
 /**
+ * シートの**名前**(ファイル名 = `properties.title`)とワークシート名の一覧をまとめて引く。
+ * リンクを貼り付けた運用では、このファイル名が「どのシートを選んだか」の判別材料になる
+ * (貼り付けた URL には名前が入らない)。1リクエストで両方取る = 貼り付け後の自動命名とタブ候補を出揃える。
+ */
+export async function sheetMeta(
+  spreadsheetId: string,
+  token: string,
+): Promise<{ spreadsheetTitle: string | null; titles: string[] }> {
+  const res = await fetch(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=properties(title),sheets(properties(title))`,
+    { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) },
+  )
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`シート一覧の取得失敗 (${res.status}): ${body.slice(0, 200)}`)
+  }
+  const json = (await res.json()) as { properties?: { title?: string }; sheets?: { properties?: { title?: string } }[] }
+  return {
+    spreadsheetTitle: typeof json.properties?.title === 'string' ? json.properties.title : null,
+    titles: (json.sheets ?? []).map((s) => s.properties?.title).filter((t): t is string => Boolean(t)),
+  }
+}
+
+/**
  * **サービスアカウントがそのシートを読めるか**(読み取りの成否だけ見る。内容は返さない)。
- * ファイルブラウザの候補はユーザの権限で出すので、選んだシートがアプリ側から読めるかは別の確認が必要
+ * 候補はこのアプリが作らない(シートの選択は Drive アプリで行い、リンクを貼り付ける)ので、
+ * 貼り付けたシートがアプリ側から読めるかは保存前検証で確認する
  * (共有されていないシートを登録すると取り込みは失敗する)。`POST /api/sync-config` の保存前検証で使う。
  */
 export async function canReadSpreadsheet(spreadsheetId: string, sa: ServiceAccountKey): Promise<boolean> {

@@ -117,108 +117,6 @@ export function spreadsheetIdWasParsedFromLink(raw: unknown): boolean {
   return !SPREADSHEET_ID_RE.test(s) && spreadsheetIdFrom(s) !== ''
 }
 
-/** Drive のファイル検索に渡せる語の上限(入力の暴走と q 文字列の膨張を防ぐ)。 */
-export const DRIVE_SEARCH_MAX_LENGTH = 60
-
-/** スプレッドシートの Drive の mimeType(ファイル一覧の絞り込みの入口)。 */
-export const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet'
-
-/** フォルダの Drive の mimeType(ファイルブラウザの「フォルダをたどる」の入口)。 */
-export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder'
-
-/** Drive の ID の形(シートもフォルダも同じ文字クラス。`q` にリテラルで載せるので検証する)。 */
-export function isSafeDriveId(raw: unknown): raw is string {
-  return typeof raw === 'string' && SPREADSHEET_ID_RE.test(raw)
-}
-
-/**
- * Drive の `q` に載せる検索語を正規化する。
- * Drive のクエリ文法は `'…'` のリテラルなので、クォート・バックスラッシュ・制御文字を
- * そのまま渡すとクエリの閉じ位置が崩れる(別の絞り込みが効く/構文エラー)。ここはそれらを
- * 空白に直して複数空白を1つにまとめ、上限で切る(日本語の部分一致検索としてそのまま使える形を残す)。
- */
-export function sanitizeDriveSearch(raw: unknown): string {
-  if (typeof raw !== 'string') return ''
-  return raw.replace(/["'\\\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, DRIVE_SEARCH_MAX_LENGTH)
-}
-
-/** 絞り込みの条件をつなぐ(`and` の列)。空の項目は落とす(構文エラーを防ぐ)。 */
-function driveConditions(conds: string[]): string {
-  return conds.filter(Boolean).join(' and ')
-}
-
-/**
- * サービスアカウントが読めるスプレッドシートの一覧の Drive クエリ(ファイルブラウザの一覧の入口)。
- * `folderId` を渡すと**そのフォルダの中**だけ(`'<id>' in parents`)。未指定は全体。
- * Drive は**サービスアカウントに共有されたファイルしか返さない** = この一覧は
- * 「このアプリが読み書きできるシート」の一覧そのものになる(読めないシートは候補に出ない)。
- */
-export function driveSheetQuery(raw: unknown, folderId?: unknown): string {
-  return driveConditions([
-    `mimeType = '${SPREADSHEET_MIME}'`,
-    isSafeDriveId(folderId) ? `'${folderId}' in parents` : '',
-    sanitizeDriveSearch(raw) ? `name contains '${sanitizeDriveSearch(raw)}'` : '',
-  ])
-}
-
-/** フォルダの一覧の Drive クエリ(`folderId` の中は子フォルダのみ)。同名のシートを場所で見分けるために使う。 */
-export function driveFolderQuery(raw: unknown, folderId?: unknown): string {
-  return driveConditions([
-    `mimeType = '${DRIVE_FOLDER_MIME}'`,
-    isSafeDriveId(folderId) ? `'${folderId}' in parents` : '',
-    sanitizeDriveSearch(raw) ? `name contains '${sanitizeDriveSearch(raw)}'` : '',
-  ])
-}
-
-/**
- * ルート `/` の画面の群のクエリ(**ユーザのマイドライブの直下**だけ)。
- * Drive の `files.list` に親の条件を付けないとすべての階層を返すので、階層の入口は `'root' in parents` を使う。
- */
-export function driveMyRootFolderQuery(raw: unknown): string {
-  return driveConditions([`mimeType = '${DRIVE_FOLDER_MIME}'`, `'root' in parents`, nameCondition(raw)])
-}
-
-export function driveMyRootSheetQuery(raw: unknown): string {
-  return driveConditions([`mimeType = '${SPREADSHEET_MIME}'`, `'root' in parents`, nameCondition(raw)])
-}
-
-/**
- * ルート `/` の画面で「共有されている項目 / 共有ドライブの直下」を探すための**親の条件なし**の一覧。
- * `'me' in permissions` / `'me' in sharers` は Drive API v3 が **400 Invalid Value** で拒否する(実測:
- * サービスアカウントのトークンで 400)ので使えない。代わりに全階層を広く引いて、
- * `driveEntrySection` が親の形で共有の最上位を判定する(親が一覧に無いフォルダ = 所有者の共有外の階層)。
- * 検索語を付けたときは Drive の名前検索が階層を横断して効く = 深い場所のファイルも出せる。
- */
-export function driveScanFolderQuery(raw: unknown): string {
-  return driveConditions([`mimeType = '${DRIVE_FOLDER_MIME}'`, nameCondition(raw)])
-}
-
-export function driveScanSheetQuery(raw: unknown): string {
-  return driveConditions([`mimeType = '${SPREADSHEET_MIME}'`, nameCondition(raw)])
-}
-
-/** 名前の部分一致の条件(空の検索語は条件から落とす)。 */
-function nameCondition(raw: unknown): string {
-  const term = sanitizeDriveSearch(raw)
-  return term ? `name contains '${term}'` : ''
-}
-
-/** 画面に出す場所のラベルで残す段数(最上位側の名前は共通なので情報価値が低い)。 */
-export const DRIVE_PATH_LABEL_KEEP = 2
-
-/**
- * `folderPath`(ルート `/` からの名前列)を画面向けの短い場所にする。
- * 実運用のパスは5段以上ある(「日野学園PTAドライブ / イベント管理 / 04.ひのまつり / …」)ので、
- * **末尾の2段**だけ残す(長いパスは候補行を縦に膨らませ、スマホで読めない)。
- * 全体は `title` に載せる。空は ''(出さない)。
- */
-export function drivePathLabel(folderPath: string | null, keep = DRIVE_PATH_LABEL_KEEP): string {
-  if (typeof folderPath !== 'string' || !folderPath.trim()) return ''
-  const parts = folderPath.split(' / ').filter(Boolean)
-  if (parts.length <= keep) return parts.join(' / ')
-  return `…/${parts.slice(-keep).join('/')}`
-}
-
 /** データセットの表示名(チップと UNIQUE キー用)。 */
 export const SOURCE_NAME_MAX_LENGTH = 40
 
@@ -518,116 +416,6 @@ export interface SourceConfigResponse {
   rowMissing: boolean
 }
 
-/** ファイルブラウザの1候補(Drive のスプレッドシート)。 */
-export interface DriveFileEntry {
-  /** スプレッドシート ID(そのまま `spreadsheetId` に写せる) */
-  id: string
-  /** Drive 上のファイル名(表示名の初期値に使う。同名のシートは `folderPath` で見分ける) */
-  name: string
-  /** 最終更新(ISO)。画面は JST に直して出す */
-  modifiedTime: string | null
-  /** ブラウザで開くリンク(選んだシートを確認する用) */
-  webViewLink: string | null
-  /**
-   * 親フォルダのパス(「ひのまつり / 2026 申込」のようにルート `/` からつなぐ)。
-   * 共有直下(親が無い/読めない)は null = 画面は「(フォルダ直下)」と出す。
-   */
-  folderPath: string | null
-  /** ルート `/` の画面の群(フォルダと同じ分け方)。フォルダの中に入ったときは 'mine'。 */
-  section: DriveEntrySection
-}
-
-/** ファイルブラウザの1項目の种类(フォルダ / 共有ドライブ)。 */
-export type DriveFolderKind = 'folder' | 'drive'
-
-/**
- * ルート `/` の画面の群。
- * - `mine` = ユーザのマイドライブの直下(自分のアイテム + 直下に置かれた共有項目)
- * - `shared` = このユーザに直接共有されている項目(所有者の構造の中 = Drive の「Shared with me」)
- * - `drive` = 共有ドライブの直下
- */
-export type DriveEntrySection = 'mine' | 'shared' | 'drive'
-
-/** ファイルブラウザのフォルダ候補(タップでそのフォルダの中に入る)。共有ドライブも同じ形(`kind: 'drive'`)。 */
-export interface DriveFolderEntry {
-  id: string
-  name: string
-  kind: DriveFolderKind
-  section: DriveEntrySection
-}
-
-/** Drive の folder 行(id・名前・親)。ルート `/` の画面は親を見て群を決める。 */
-export interface DriveFolderRow {
-  id: string
-  name: string
-  parents?: string[]
-}
-
-/**
- * スキャンした行から**そのフォルダの子**だけを絞る。
- * 親の条件(`'<id>' in parents`)が Drive 側で利かない状況(共有の設定/共有ドライブで `driveId` が
- * 必要なケース)では 0件になることがある(実測: 名前検索では中身が出るのにフォルダを開くと空)。
- * そのフォールバックとして、親の列を見て子を絞る。
- */
-export function driveChildrenOf<T extends { parents?: string[] }>(rows: T[], folderId: string): T[] {
-  return rows.filter((r) => (r.parents ?? []).includes(folderId))
-}
-
-/**
- * 1項目の親から、ルート `/` の画面の**どの群に出すか**決める(`null` = 出さない = 深い階層)。
- * Drive の `files.list` は親の条件を付けないとすべての階層を返す(実測で深い階層のフォルダが先頭に来た)ため、
- * 階層の入口は親の形で決める:
- * - 親に `root` がある → マイドライブの直下(`mine`)
- * - 親に共有ドライブの id がある → そのドライブの直下(`drive`)
- * - 親が「この一覧の中のフォルダ」にある → 深い階層なので出さない(`null`)
- * - それ以外(親がこの一覧に無い = 所有者の共有されていない階層の下) → 共有されている項目(`shared`)
- *   実測: サービスアカウントに共有されたフォルダの親は「共有されたフォルダ自身」で、それより上は共有外
- *   = 共有部分の**最上位**だけがこの群に出る(ユーザBが共有したフォルダAがルート `/` に見える = 期待の動き)
- */
-export function driveEntrySection(
-  parents: string[],
-  listedIds: Set<string>,
-  driveIds: Set<string>,
-): DriveEntrySection | null {
-  if (parents.includes('root')) return 'mine'
-  if (parents.some((p) => driveIds.has(p))) return 'drive'
-  if (parents.some((p) => listedIds.has(p))) return null
-  return 'shared'
-}
-
-/**
- * /api/drive-files の応答(**ログイン中のユーザの Google 権限**で見たフォルダ + シート一覧)。
- * サービスアカウントの権限で読んだ一覧は「共有されているものすべて」が見えて漏れるため、
- * 候補出しはユーザのトークン(`session.provider_token`)を使う(登録・取り込みは SA が読む)。
- * 失敗は ok:false で API は落ちない(手入力の欄はそのまま使える)。
- */
-export interface DriveFileListResponse {
-  ok: boolean
-  error: string | null
-  /** 一覧を読んだ権限。'user' = ログインユーザの Drive トークン、'none' = トークンが無い(案内を出す) */
-  authMode: 'user' | 'none'
-  /** 実際に使った検索語(正規化後。空 = 現在のフォルダの全一覧) */
-  search: string
-  /** 現在のフォルダ(ルート `/` は空)。画面のパンクリンクに使う */
-  folder: DriveFolderEntry | null
-  /** ルート `/` から現在のフォルダまでの名前列(パンクリンク。共有ドライブの直下なら `kind: 'drive'`) */
-  path: DriveFolderEntry[]
-  /** 群ごとの一覧(ルート `/`: マイドライブ直下 / 共有されている項目 / 共有ドライブ。フォルダの中: サブフォルダのみ) */
-  groups: DriveGroup[]
-  /** Drive 側に次のページがある(画面は上位 N件だけ受け取る = 絞り込みの案内用) */
-  truncated: boolean
-}
-
-/** 画面の一覧の1群(見出し + フォルダ + シート)。空の群は出さない。 */
-export interface DriveGroup {
-  /** 群のラベル(画面はそのまま出す) */
-  label: string
-  /** 群の種別 */
-  section: DriveEntrySection
-  folders: DriveFolderEntry[]
-  files: DriveFileEntry[]
-}
-
 /** /api/sheet-names の応答(選んだシートのワークシート名の一覧。失敗は ok:false)。 */
 export interface SheetNamesResponse {
   spreadsheetId: string
@@ -637,11 +425,17 @@ export interface SheetNamesResponse {
   reason: SheetAccessReason
   /** ワークシート名(シート順。最初の項目が既定の対象シート) */
   titles: string[]
+  /**
+   * スプレッドシート**ファイル**の名前(Sheets API の `properties.title`)。
+   * リンクの貼り付けだけで選んだシートが何かを判別できる = 表示名の自動記入と「このシートです」の確認に使う。
+   * 読取成功時にのみ入る(失敗は null)。
+   */
+  spreadsheetTitle: string | null
 }
 
 /**
  * シートの読み取り可否の理由。
- * `not_shared` = サービスアカウントが読めない(共有設定が必要)。ファイルブラウザの共有案内はこれを出す。
+ * `not_shared` = サービスアカウントが読めない(共有設定が必要)。貼り付けたリンクの共有案内はこれを出す。
  */
 export type SheetAccessReason = 'ok' | 'key_missing' | 'id_invalid' | 'not_shared' | 'not_found' | 'read_failed'
 
