@@ -978,26 +978,36 @@ const workingSourceId = computed(() => activeSourceId.value)
 
 .col-move {
   display: flex;
-  gap: 4px;
+  gap: 6px;
 }
 
+/* ↑↓ は「並び順を変える」操作なので**見えていなければならない**(実測の指摘「矢印キーが見えない」)。
+   小さな暗い枠では消える → 44x44px・20px・accent の文字(コントラスト 6.7:1)にする */
 .col-btn {
-  min-width: 34px;
-  padding: 6px 8px;
-  border: 1px solid #334155;
-  border-radius: 6px;
-  background: #0f172a;
-  font-size: 13px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #4b6a8f;
+  border-radius: 8px;
+  background: #1b2b3f;
+  color: var(--accent, #38bdf8);
+  font-size: 20px;
+  line-height: 1;
   cursor: pointer;
 }
 
 .col-btn:hover:not(:disabled),
 .col-btn:focus-visible {
   border-color: var(--accent, #38bdf8);
+  background: #22364e;
+  color: #7dd6f5;
 }
 
+/* 効かない場所(先頭の ↑ / 最後尾の ↓)も**薄く消えない**(無効は色と枠で示す) */
 .col-btn:disabled {
-  opacity: 0.45;
+  color: var(--muted, #94a3b8);
+  border-color: #334155;
+  background: #0d1722;
   cursor: default;
 }
 
