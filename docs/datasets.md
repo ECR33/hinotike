@@ -61,6 +61,7 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 | `GET/POST /api/sync-config` | データセット一覧の取得・保存。POST は**リストを丸ごと**送る(無い id は削除、id 無しは insert)。全部削除は 400。紐づく記録モードがあれば削除は 400。**保存前に共有を検証する**: 変更された項目(新しい id / 以前と違う `spreadsheetId`)だけサービスアカウントの読み取りを試み、読めない項目は 400(`sheet_not_shared` + 共有先アドレス)で保存を通さない(既存行と同じ ID は再検証しない = Google の往復を節約)。鍵が無い環境では検証しない(取り込み側が `service_account_not_configured` で案内する) |
 | `POST /api/source-preview` | 1データセットの取り込み前プレビュー(シート実測: 実際のワークシート名・ヘッダー・対象カラム・payload キー・行数・code 空スキップ・行フィルタ除外・上限打ち切り・先頭サンプル)。書き込まない。読み取り失敗は `ok:false` + `error`(API を落とさない) |
 | `GET /api/sheet-names?spreadsheetId=&worksheet=` | 貼り付けたシートを**サービスアカウントが読めるか** + **シート名**(`spreadsheetTitle` = Sheets API の `properties.title`) + ワークシート名の一覧(シート順) + **そのタブのヘッダー(1行目)**(`headers` = `server/utils/googleSheets.ts` の `sheetHeaders`。`A1:AZ1` = 52列まで、空セルは落とす。中身は読まない)。`/sync` は**リンクを貼り付けた直後**に自動で引く(`onPaste` は即、手打ちは 300ms の猶待)ので、貼るだけでシート名と読むタブの候補が出る。リンクの URL にはファイル名が入らないため、`spreadsheetTitle` は「どのシートを選んだか」の確認材料と表示名の自動記入に使う(新規ドラフトや空の名前のときのみ)。`reason` は失敗の理由(`not_shared` = 共有不足 → 画面は共有先のアドレスと「共有を確認」を出す)。失敗は `ok:false`(画面は「ワークシート名」欄の手入力を残す) |
+| `GET /api/sheet-column-values?spreadsheetId=&worksheet=&column=` | 行フィルタのカラムの**値の候補**(選んだ列の値を集計: ヘッダーから列位置を確かめて `A..AZ` の range を読み、`server/utils/googleSheets.ts` の `sheetColumnValues` が `countColumnValues` で件数順に並べる。読む行数の上限 `FILTER_VALUE_ROWS_MAX` = 500、候補の個数上限 `FILTER_VALUE_MAX` = 60、`truncated` で打ち切りを伝える)。読めない理由(`not_shared` / `not_found` / `column_missing` / `key_missing`)はそのまま返す = 画面は手入力欄を普通に出す。読み取りのみ、失敗は `ok:false`(API を落とさない) |
 | `GET /api/import?sourceId=&cursor=&limit=` | 取り込みの分页。**取り込み対象行の offset** をカーソル(文字列)にする。応答 `{ sourceId, sheetTitle, headers, columns, total, rows, nextCursor, skipped, filtered, truncated, importedAt }`。画面が完走して IndexedDB に保存する。**検証スクリプトのシート読みもこれを使う**(取り込み応答が唯一の sheet 読み。一覧・照会・照合の通信 endpoint は無い) |
 | `POST /api/remark-update` `{code, remark, sourceId}` | **シートのみ**へ書く(応答は `{ok, code, remark, sheetTitle, range, sourceId}`)。端末ミラーへの反映は画面側(`offlineSetPayloadKey`) |
 | `GET/POST /api/scan-config` | モード一覧 + **データセット一覧**(`sources`)+ `serviceAccountConfigured` + `rowMissing` + `sourceMissing` + `sheetTitle`/`sheetHeaders`(?sourceId= の実測)。POST は各モードの `sourceId` 必須(未指定は 400) |
@@ -136,7 +137,11 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
   最後の列が消えるときは明示リストをヘッダーから作り直す(1列除けた状態を全カラムにしない)。
   候補は**そのタブのヘッダー**なのでタブを変えると引き直す(`watch(worksheet)` の 300ms 猶待)。長いシートは**スクロール箱**(`.col-list` max-height 230px)。
   列名が変わって旧設定の名前がこのタブに見えないときは警告し、「このタブに見えない名前を消す」で落とせる。
-  値(`filterValues`)とキー名の変更(`rename`)は中身を読まないと候補が出せないため、折りたたみの中のテキスト編集のまま。
+  **行フィルタは「カラムを選ぶ → 値を指定する」流れ**なので値の欄は折りたたみに入れない(実測の指摘)。
+  選んだ列の値を読んで候補を出す(`GET /api/sheet-column-values`) = チップをタップで **有効 ⇄ 無効**(複数選べる、件数を添える)。
+  カラムを変えると 300ms の猶待で引き直し、`filterValues`(テキスト欄)が単一のソース(`toggleFilterValue`)。
+  候補が読めたときは手入力欄を折りたたみ(フォールバック)、読めないときは**普通に出す**(入力は続行できる)。
+  キー名の変更(`rename`)は候補が出せないため折りたたみの中のテキスト編集のまま。
 - **シートの選択は Google Drive のアプリ / Web に任せる**(貼り付け運用)。このアプリは Drive の一覧を作らないので、
   **Google の Drive の scope を要求しない**(`GOOGLE_OAUTH_SCOPES` = 空 = Supabase の provider 既定 openid/email/profile)。
   理由: 大多数のユーザは設定済みの状態で QR をスキャンするだけで、Drive の権限を全員に承認させるのは不要(実測の指摘)。
@@ -151,7 +156,7 @@ RLS は他の管理テーブルと同じ「登録済みユーザのみ」(`publi
 
 ## 7. 検証
 
-- 単体: `test/unit/sync.test.ts`(定義の正規化・選別・rename・A1 表記・分页)、`test/unit/offline.test.ts`
+- 単体: `test/unit/sync.test.ts`(定義の正規化・選別・rename・A1 表記・分页・**ヘッダー/値からのカラム選択と並び順**)、`test/unit/offline.test.ts`
   (メタの往復と旧形の拒否、`offlineItemsQuery`/`offlineFacets`/`datasetKeys`、ローカル照合、キュー正規化)、
   `test/unit/scan.test.ts`(モードの `sourceId` とリスト保存)、`test/unit/auth.test.ts`(OAuth の scope は常に空 = Drive 権限を要求しない)。
 - 統合: `npm run test:local`(ローカル Supabase。`scan-flow.test.ts` はモードのデータセット紐づけと証跡の RLS、`registration-flow.test.ts` は `sync_sources` の RLS を見る。データ本体テーブルの照会テストは無い(テーブルを drop した)。

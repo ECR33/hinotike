@@ -4,15 +4,18 @@ import type { MeState } from '#shared/utils/auth'
 import {
   columnIncluded,
   columnOrderOf,
+  filterValueIncluded,
   missingColumns,
   moveColumn,
   snapshotInclude,
   SOURCE_NAME_MAX_LENGTH,
+  toggleFilterValue,
   toggleColumn,
   spreadsheetIdFrom,
   spreadsheetIdWasParsedFromLink,
   type ImportPageResponse,
   type SheetAccessReason,
+  type SheetColumnValuesResponse,
   type SheetNamesResponse,
   type SourceConfigResponse,
   type SourcePreviewResponse,
@@ -113,6 +116,8 @@ watch(resolvedSpreadsheetId, (id) => {
   spreadsheetTitle.value = null
   headers.value = []
   headerWorksheet.value = null
+  filterValueCandidates.value = []
+  filterValuesReason.value = 'ok'
   sheetNamesNote.value = null
   sheetNamesReason.value = 'ok'
   copiedEmail.value = false
@@ -125,6 +130,7 @@ watch(worksheet, () => scheduleSheetFetch())
 
 onBeforeUnmount(() => {
   if (sheetTimer) clearTimeout(sheetTimer)
+  if (filterValueTimer) clearTimeout(filterValueTimer)
 })
 
 /**
@@ -254,6 +260,77 @@ const includedCount = computed(() =>
 /** 設定に書いてあるのに今のタブに見えない名前(列名が変わった旧設定)。 */
 const missingInclude = computed(() => missingColumns(includeList.value, headers.value))
 const missingExclude = computed(() => missingColumns(excludeList.value, headers.value))
+
+// ── 行フィルタの値の候補(選んだ列の値を読む)───────────────────────────────────
+/** 選んだカラムの値の候補(件数順)。シートの中身を読むので**カラムを選んだ後**に引き直す。 */
+const filterValueCandidates = ref<Array<{ value: string; count: number }>>([])
+/** 値の読み取りの理由(`ok` = 候補あり)。失敗は手入力欄を普通に出す材料になる。 */
+const filterValuesReason = ref<'ok' | 'key_missing' | 'id_invalid' | 'not_shared' | 'not_found' | 'read_failed' | 'column_missing'>('ok')
+const filterValuesRead = ref(0)
+const filterValuesTruncated = ref(false)
+const loadingFilterValues = ref(false)
+/** 値の欄のソース(テキスト欄そのまま)。チップの選択はこのリストを読む。 */
+const filterValueList = computed<string[]>(() => parseList(filterValues.value))
+
+/** 候補が読めないときの案内(空 = 出さない)。手入力が残っているので入力続行はできる。 */
+const filterValuesNote = computed(() => {
+  if (loadingFilterValues.value || filterValuesReason.value === 'ok') return null
+  const reason = filterValuesReason.value
+  if (reason === 'not_shared') return 'この列の値が読めません(サービスアカウントの共有不足)。下のテキストで値を入力してください。'
+  if (reason === 'not_found') return 'シートが見つかっていません。下のテキストで値を入力してください。'
+  if (reason === 'column_missing') return '選ばれたカラムがこのワークシートのヘッダーに見えません(タブを変えると直ることがあります)。'
+  if (reason === 'key_missing') return 'サービスアカウントの鍵が未設定なので値は読みません。'
+  return '値を読めませんでした。下のテキストで値を入力してください。'
+})
+
+let filterValueTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 選んだカラムの値を集計して候補を出す(連打しない)。 */
+async function loadFilterValues(column: string): Promise<void> {
+  const id = resolvedSpreadsheetId.value
+  if (!id) return
+  loadingFilterValues.value = true
+  filterValueCandidates.value = []
+  filterValuesReason.value = 'ok'
+  try {
+    const res = await $fetch<SheetColumnValuesResponse>('/api/sheet-column-values', {
+      query: {
+        spreadsheetId: id,
+        column,
+        ...(worksheet.value.trim() ? { worksheet: worksheet.value.trim() } : {}),
+      },
+      headers: useRequestHeaders(['cookie']),
+    })
+    filterValueCandidates.value = res.ok ? res.values : []
+    filterValuesReason.value = res.ok ? 'ok' : res.reason
+    filterValuesRead.value = res.rowsRead
+    filterValuesTruncated.value = res.truncated
+  } catch (e: unknown) {
+    filterValueCandidates.value = []
+    filterValuesReason.value = 'read_failed'
+    void describeApiError(e)
+  } finally {
+    loadingFilterValues.value = false
+  }
+}
+
+/** カラムを変えたら(犹待して)その列の値を引き直す。空 = フィルタなし = 候補も読まない。 */
+watch(filterColumn, (column) => {
+  if (filterValueTimer) clearTimeout(filterValueTimer)
+  filterValueCandidates.value = []
+  filterValuesReason.value = 'ok'
+  const trimmed = column.trim()
+  if (!trimmed) return
+  filterValueTimer = setTimeout(() => {
+    filterValueTimer = null
+    void loadFilterValues(trimmed)
+  }, 300)
+})
+
+/** 値をタップして 有効 ⇄ 無効 を切り替える(`toggleFilterValue`)。 */
+function toggleFilterValueClick(name: string): void {
+  filterValues.value = toggleFilterValue(name, filterValueList.value).join('\n')
+}
 
 /** 列をタップして 取る ⇄ 除ける を切り替える(shared/utils/sync の `toggleColumn`)。 */
 function toggleHeader(name: string): void {
@@ -769,18 +846,47 @@ const workingSourceId = computed(() => activeSourceId.value)
       </select>
       <input v-else id="filterColumn" class="field" v-model="filterColumn" placeholder="例: 有効 / 入金状況" />
 
-      <!-- 値・rename は候補が出せない(中身は読まない)のでテキストのまま。折りたたみで場所を取らない -->
+      <!-- 値は**カラムを選んだ後に**指定する流れなので折りたたみに入れない(実測の指摘)。
+           選んだ列の値を読んで候補を出す = タップで 有効 ⇄ 無効(複数選べる)。値を集計するのはこの API のみ -->
+      <label class="label" for="filterValues">有効な値({{ filterValueList.length ? `選んだ ${filterValueList.length}値だけ有効` : '空 = 値が非空なら有効' }})</label>
+      <div v-if="loadingFilterValues" class="loading">
+        <span class="spinner" />この列の値を読んでいます…
+      </div>
+      <div v-else-if="filterValueCandidates.length" class="chips scroll-chips">
+        <button
+          v-for="v in filterValueCandidates"
+          :key="v.value"
+          class="chip"
+          :class="{ active: filterValueIncluded(v.value, filterValueList) }"
+          type="button"
+          @click="toggleFilterValueClick(v.value)"
+        >
+          <span class="mark">{{ filterValueIncluded(v.value, filterValueList) ? '✓' : '' }}</span>{{ v.value }}
+          <span class="chip-count">{{ v.count }}</span>
+        </button>
+      </div>
+      <p v-if="filterValuesNote" class="error">{{ filterValuesNote }}</p>
+      <p v-else-if="filterValueCandidates.length" class="muted">
+        読んだ行数: {{ filterValuesRead }}行{{ filterValuesTruncated ? '(上限まで読んだ = それ下の行の値は候補にありません)' : '' }}
+      </p>
+      <!-- 候補が読めたときは手入力欄を折りたたみ(フォールバック)。読めないときは普通に出す(入力は続行できる) -->
+      <details v-if="filterValueCandidates.length" class="notes">
+        <summary>有効な値をテキストで(候補が読めないときのフォールバック)</summary>
+        <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
+      </details>
+      <template v-else>
+        <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
+      </template>
+
       <!-- 手入力の欄は**フォールバック**(候補が読めないとき・列名が変わったとき)なので折りたたみ。
            普段は行の並びと ↑↓ で順を表す(実測の指摘「折りたたんで普段は見えなくて良い」) -->
       <details class="notes">
-        <summary>テキストで直接編集(取り込み / 除外のリスト、フィルタの有効な値、キー名の変更)</summary>
+        <summary>テキストで直接編集(取り込み / 除外のリスト、キー名の変更)</summary>
         <label class="label" for="includeColumns">取り込みカラム(改行/カンマ区切り。この行順が商品表示順)</label>
         <textarea id="includeColumns" class="field" rows="4" v-model="includeColumns"></textarea>
 
         <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
         <textarea id="excludeColumns" class="field" rows="2" v-model="excludeColumns"></textarea>
-        <label class="label" for="filterValues">有効な値(複数可。改行/カンマ区切り。空 = 値が非空なら有効)</label>
-        <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
 
         <label class="label" for="rename">キー名の変更(1行 1ペア: <span class="mono">元 -&gt; 新</span>)</label>
         <textarea id="rename" class="field" rows="3" v-model="renameText"></textarea>
@@ -1028,6 +1134,13 @@ const workingSourceId = computed(() => activeSourceId.value)
   border-color: #334155;
   background: #0d1722;
   cursor: default;
+}
+
+/* 値の候補の件数(「有効な値がこの値を持つ行が何本あるか」) */
+.chip-count {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
 }
 
 /* このタブに見えない旧名(リネームされた列)は行の末尾に注記を添える */

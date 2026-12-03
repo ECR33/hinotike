@@ -10,7 +10,7 @@
  * (ローカル dev の Node と Workers の workerd で使える側が異なるため)。
  */
 
-import { a1Cell, sheetTitleFor } from '#shared/utils/sync'
+import { a1Cell, columnLetterOf, countColumnValues, FILTER_VALUE_MAX, FILTER_VALUE_ROWS_MAX, sheetTitleFor } from '#shared/utils/sync'
 
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly'
@@ -260,6 +260,44 @@ export async function sheetHeaders(spreadsheetId: string, token: string, workshe
   const json = (await res.json()) as { values?: unknown[][] }
   const row = json.values?.[0] ?? []
   return row.map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean)
+}
+
+/**
+ * 行フィルタのカラムの**値の候補**(その列の値を集計する。1列 + ヘッダーだけ読む)。
+ * ヘッダーから列の位置を確かめて range を組み立てる(位置が分からないと別列の値を誤って出す)。
+ * 空のセルは数えない(「値が非空なら有効」の意味と揃える)。件数が多い順に並べる。
+ */
+export async function sheetColumnValues(
+  spreadsheetId: string,
+  token: string,
+  worksheet: string,
+  column: string,
+  maxRows: number = FILTER_VALUE_ROWS_MAX,
+): Promise<{ reason: 'ok' | 'column_missing'; values: Array<{ value: string; count: number }>; truncated: boolean; rowsRead: number }> {
+  const headers = await sheetHeaders(spreadsheetId, token, worksheet)
+  const index = headers.indexOf(column)
+  const letter = index < 0 ? null : columnLetterOf(index)
+  if (!letter) return { reason: 'column_missing', values: [], truncated: false, rowsRead: 0 }
+
+  const range = encodeURIComponent(`${worksheet}!${letter}1:${letter}${maxRows}`)
+  const res = await fetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${range}`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`列の値の取得失敗 (${res.status}): ${body.slice(0, 200)}`)
+  }
+  const json = (await res.json()) as { values?: unknown[][] }
+  const rows = json.values ?? []
+  const counted = countColumnValues(rows, FILTER_VALUE_MAX)
+  return {
+    reason: 'ok',
+    values: counted.values,
+    // 上限まで読んだら「それより下の行の値は出ていない」+ 候補の個数を打ち切った場合も true
+    truncated: rows.length >= maxRows || counted.listTruncated,
+    rowsRead: Math.max(rows.length - 1, 0),
+  }
 }
 
 /**

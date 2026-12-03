@@ -333,6 +333,55 @@ export function columnOrderOf(name: string, include: string[], exclude: string[]
   return headers.filter((h) => columnIncluded(h, include, exclude)).indexOf(name) + 1
 }
 
+/** 行フィルタの値の候補を出すために読む行数の上限(実運用の回答シートは数百行)。 */
+export const FILTER_VALUE_ROWS_MAX = 500
+/** 候補として出す値の個数上限(画面のチップはスクロール箱に収める)。 */
+export const FILTER_VALUE_MAX = 60
+
+/**
+ * 列番号(0始まり)→ Sheets の range 用の列文字(`A`..`AZ`)。ヘッダーの 52列(A1:AZ1)まで読むので
+ * 0..51 の範囲で十分(`sheetHeaders` の上限と揃える)。
+ */
+export function columnLetterOf(index: number): string | null {
+  if (index < 0 || index > 51) return null
+  if (index < 26) return String.fromCharCode(65 + index)
+  return `A${String.fromCharCode(65 + (index - 26))}`
+}
+
+/**
+ * 行フィルタの**有効な値**の選択(候補はシートのその列の値)。`filterValues`(テキスト欄)が単一のソース。
+ * 空 = 「値が非空なら有効」(`filterRows`)なので、候補のチップは「選んだ値だけ有効」の意味になる。
+ */
+export function filterValueIncluded(name: string, values: string[]): boolean {
+  return values.includes(name)
+}
+
+/**
+ * 列の値を集計して**候補**にする(1行目 = ヘッダーは数えない、空のセルは数えない)。
+ * 件数が多い順、同じ件数なら値の昇順。「値が非空なら有効」の意味と揃えるため空は出さない。
+ */
+export function countColumnValues(
+  rows: unknown[][],
+  maxValues: number = FILTER_VALUE_MAX,
+): { values: Array<{ value: string; count: number }>; listTruncated: boolean } {
+  const counts = new Map<string, number>()
+  for (const row of rows.slice(1)) {
+    const raw = row[0]
+    const value = typeof raw === 'string' ? raw.trim() : raw === null || raw === undefined ? '' : String(raw)
+    if (!value) continue
+    counts.set(value, (counts.get(value) ?? 0) + 1)
+  }
+  const sorted = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'))
+    .map(([value, count]) => ({ value, count }))
+  return { values: sorted.slice(0, maxValues), listTruncated: sorted.length > maxValues }
+}
+
+/** 値をタップして 有効 ⇄ 無効 を切り替えた結果。 */
+export function toggleFilterValue(name: string, values: string[]): string[] {
+  return values.includes(name) ? values.filter((v) => v !== name) : [...values, name]
+}
+
 /** 設定に書いてあるのに今のヘッダーに見えない名前(列の名前が変わった = 旧設定)。 */
 export function missingColumns(names: string[], headers: string[]): string[] {
   return names.filter((n) => !headers.includes(n))
@@ -515,6 +564,25 @@ export interface SheetNamesResponse {
   headers: string[] | null
   /** ヘッダー读了の対象ワークシート(不一致フォールバックは最初のシート)。 */
   headerWorksheet: string | null
+}
+
+/**
+ * `GET /api/sheet-column-values`: 行フィルタのカラムの**値の候補**(その列の値の集計)。
+ * シートの中身を読む(1列 + ヘッダーだけ)。`values` は件数順(多い順)、`truncated` = 読んだ行数の上限に当たった。
+ */
+export interface SheetColumnValuesResponse {
+  spreadsheetId: string | null
+  worksheet: string | null
+  column: string
+  ok: boolean
+  error: string | null
+  /** シートの読み取りの理由(`SheetAccessReason`) + `column_missing`(選ばれたカラムがヘッダーに無い)。 */
+  reason: SheetAccessReason | 'column_missing'
+  values: Array<{ value: string; count: number }>
+  /** 読んだ行数の上限に当たった(それより下の値は候補に出ない)。 */
+  truncated: boolean
+  /** 集計した行数(上限の内側)。 */
+  rowsRead: number
 }
 
 /**

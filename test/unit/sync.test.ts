@@ -6,6 +6,10 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SOURCE,
   columnIncluded,
+  columnLetterOf,
+  countColumnValues,
+  filterValueIncluded,
+  toggleFilterValue,
   columnOrderOf,
   moveColumn,
   missingColumns,
@@ -545,5 +549,58 @@ describe('取り込み列の並び順(商品表示順 = productOrderKeys の行�
   it('rename 後は rename 後のキーで表示順が出る', async () => {
     const { productOrderKeys } = await import('../../shared/utils/items')
     expect(productOrderKeys(['ひのドッグ(個数)', 'カツサンド(個数)'], { 'カツサンド(個数)': 'パン(個数)' })).toEqual(['ひのドッグ(個数)', 'パン(個数)'])
+  })
+})
+
+
+describe('行フィルタの値の候補(列の位置から range を組み、値を集計する)', () => {
+  it('columnLetterOf は 0..51 を A..AZ にする(52列上限 = sheetHeaders と揃える)', () => {
+    expect(columnLetterOf(0)).toBe('A')
+    expect(columnLetterOf(25)).toBe('Z')
+    expect(columnLetterOf(26)).toBe('AA')
+    expect(columnLetterOf(51)).toBe('AZ')
+    expect(columnLetterOf(52)).toBeNull()
+    expect(columnLetterOf(-1)).toBeNull()
+  })
+
+  it('countColumnValues はヘッダー行と空セルを数えず、件数順に並べる', () => {
+    const rows = [['入金状況'], ['済'], ['済'], ['未'], [''], ['待'], ['済']]
+    expect(countColumnValues(rows)).toEqual({
+      values: [{ value: '済', count: 3 }, { value: '待', count: 1 }, { value: '未', count: 1 }],
+      listTruncated: false,
+    })
+  })
+
+  it('countColumnValues は個数上限で打ち切る(listTruncated)', () => {
+    const rows = [['x'], ...Array.from({ length: 70 }, (_, i) => [`v${i}`])]
+    const r = countColumnValues(rows, 60)
+    expect(r.values.length).toBe(60)
+    expect(r.listTruncated).toBe(true)
+  })
+
+  it('数値のセルも文字の候補にする(Sheets は数値を number で返す)', () => {
+    expect(countColumnValues([['金額'], [100], [100], [200]]).values).toEqual([
+      { value: '100', count: 2 },
+      { value: '200', count: 1 },
+    ])
+  })
+
+  it('toggleFilterValue は 有効 ⇄ 無効 を切り替える(テキスト欄が単一のソース)', () => {
+    expect(toggleFilterValue('済', [])).toEqual(['済'])
+    expect(toggleFilterValue('済', ['済', '待'])).toEqual(['待'])
+    expect(toggleFilterValue('待', ['済'])).toEqual(['済', '待'])
+    expect(filterValueIncluded('済', ['済'])).toBe(true)
+    expect(filterValueIncluded('未', ['済'])).toBe(false)
+  })
+
+  it('選んだ値は取り込みの行フィルタの意味と一致する(選んだ値だけ有効)', () => {
+    const values = [['ID', '入金状況'], ['1', '済'], ['2', '未'], ['3', '待']]
+    const picked = normalizeSource({ ...DEFAULT_SOURCE, codeColumn: 'ID', filterColumn: '入金状況', filterValues: ['済'] })
+    expect(mapSheetRows(values, picked).rows.map((r) => r.code)).toEqual(['1'])
+    expect(mapSheetRows(values, picked).filtered).toBe(2)
+    // 値が空 = 非空なら有効(3行とも残る)
+    const open = normalizeSource({ ...DEFAULT_SOURCE, codeColumn: 'ID', filterColumn: '入金状況' })
+    expect(mapSheetRows(values, open).rows.map((r) => r.code)).toEqual(['1', '2', '3'])
+    expect(mapSheetRows(values, open).filtered).toBe(0)
   })
 })
