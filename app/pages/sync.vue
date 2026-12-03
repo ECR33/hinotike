@@ -217,8 +217,23 @@ const includeOrder = computed<string[]>(() =>
     ? includeList.value
     : headers.value.filter((h) => columnIncluded(h, includeList.value, excludeList.value)),
 )
-/** 商品表示順はこの並び(`productOrderKeys` が取り込みリストの行順を使う)なので、並び替えると変わる。 */
-const orderPreview = computed(() => includeOrder.value.join(' → '))
+/**
+ * 列の行の**表示順**。取り込み列は `includeOrder`(取り込みリストの行順 = 商品表示順)そのままに並べ、
+ * 除けている列とこのタブに見えない旧名を後ろに足す(↑↓ で並び替えると**行の表示も動く** — 実測の指摘)。
+ * 取り込み順の文字列表は**不要になった**(行の並びが順そのもの — 実測の指摘)。
+ */
+const orderedRows = computed<Array<{ name: string; inSheet: boolean; included: boolean }>>(() => {
+  const rows: Array<{ name: string; inSheet: boolean; included: boolean }> = includeOrder.value.map((n) => ({
+    name: n,
+    inSheet: headers.value.includes(n),
+    included: true,
+  }))
+  for (const h of headers.value) {
+    if (!columnIncluded(h, includeList.value, excludeList.value)) rows.push({ name: h, inSheet: true, included: false })
+  }
+  for (const n of missingExclude.value) rows.push({ name: n, inSheet: false, included: false })
+  return rows
+})
 
 /** ↑↓ で取り込み列の順を変える(暗黙の全カラムなら先に明示リストに写す)。 */
 function moveHeader(name: string, dir: -1 | 1): void {
@@ -711,24 +726,28 @@ const workingSourceId = computed(() => activeSourceId.value)
         code カラム "{{ codeColumn.trim() }}" はこのシートのヘッダーに見えません(取り込みは失敗します)
       </p>
 
-      <label class="label">取り込みカラム(この**並び順が商品表示順**。タップで 取る ⇄ 除ける、↑↓ で順を変える)</label>
+      <label class="label">取り込みカラム(**行の並びが取り込み順 = 商品表示順**。タップで 取る ⇄ 除ける、↑↓ で並び替える)</label>
       <!-- 列の選択は**均一の行**(チップは名前によって幅がまちまち = 実測の指摘「統一感がない」)。
-           1行 = 状態(✓ / 除)+ 名前 + 取り込み順の番号 + ↑↓ -->
+           1行 = 状態(✓ / 除)+ 名前 + 取り込み順の番号 + ↑↓。**行の並びそのものが取り込み順**(↑↓ で表示も動く)。 -->
       <div v-if="headers.length" class="col-list">
-        <div v-for="h in headers" :key="h" class="col-row" :class="{ off: !columnIncluded(h, includeList, excludeList) }">
-          <button class="col-toggle" type="button" :aria-pressed="columnIncluded(h, includeList, excludeList)" @click="toggleHeader(h)">
-            <span class="col-check">{{ columnIncluded(h, includeList, excludeList) ? '✓' : '除' }}</span>
-            <span class="col-name">{{ h }}</span>
+        <div
+          v-for="row in orderedRows"
+          :key="row.name"
+          class="col-row"
+          :class="{ off: !row.included, missing: !row.inSheet }"
+        >
+          <button class="col-toggle" type="button" :aria-pressed="row.included" @click="toggleHeader(row.name)">
+            <span class="col-check">{{ row.included ? '✓' : '除' }}</span>
+            <span class="col-name">{{ row.name }}</span>
+            <span v-if="!row.inSheet" class="col-suffix">(このタブに見えない)</span>
           </button>
-          <span class="col-num">{{ orderOf(h) ?? '' }}</span>
+          <span class="col-num">{{ orderOf(row.name) ?? '' }}</span>
           <span class="col-move">
-            <button class="col-btn" type="button" :disabled="orderOf(h) === 1" @click="moveHeader(h, -1)">↑</button>
-            <button class="col-btn" type="button" :disabled="orderOf(h) === includeOrder.length" @click="moveHeader(h, 1)">↓</button>
+            <button class="col-btn" type="button" :disabled="orderOf(row.name) === 1" @click="moveHeader(row.name, -1)">↑</button>
+            <button class="col-btn" type="button" :disabled="orderOf(row.name) === includeOrder.length" @click="moveHeader(row.name, 1)">↓</button>
           </span>
         </div>
       </div>
-      <!-- 選びの表示と**同じ並びの文字列表**を紧邻に置く(実測の指摘「両方見えるほうが良い」) -->
-      <p v-if="headers.length" class="order-line">取り込み順({{ includeOrder.length }}列): {{ orderPreview }}</p>
       <div v-if="headers.length" class="actions">
         <button class="btn secondary" type="button" @click="includeEverything">すべて取り込む</button>
         <button class="btn secondary" type="button" @click="freezeInclude">今 取っている列だけ確定</button>
@@ -739,13 +758,6 @@ const workingSourceId = computed(() => activeSourceId.value)
       <div v-if="missingInclude.length || missingExclude.length" class="actions">
         <button class="btn secondary danger" type="button" @click="dropMissingColumns">このタブに見えない名前を消す</button>
       </div>
-
-      <!-- 同じ内容をテキスト欄として紧邻に置く(タップで変わった結果をそのまま直せる) -->
-      <label class="label" for="includeColumns">取り込みカラムをテキストで(改行/カンマ区切り。この行順が商品表示順)</label>
-      <textarea id="includeColumns" class="field" rows="4" v-model="includeColumns"></textarea>
-
-      <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
-      <textarea id="excludeColumns" class="field" rows="2" v-model="excludeColumns"></textarea>
 
       <label class="label" for="filterColumn">行フィルタのカラム(有効レコードを表す列。空 = フィルタなし)</label>
       <select v-if="headers.length" id="filterColumn" class="field" v-model="filterColumn">
@@ -758,8 +770,15 @@ const workingSourceId = computed(() => activeSourceId.value)
       <input v-else id="filterColumn" class="field" v-model="filterColumn" placeholder="例: 有効 / 入金状況" />
 
       <!-- 値・rename は候補が出せない(中身は読まない)のでテキストのまま。折りたたみで場所を取らない -->
+      <!-- 手入力の欄は**フォールバック**(候補が読めないとき・列名が変わったとき)なので折りたたみ。
+           普段は行の並びと ↑↓ で順を表す(実測の指摘「折りたたんで普段は見えなくて良い」) -->
       <details class="notes">
-        <summary>フィルタの有効な値とキー名の変更(候補が出せない = シートの中身を読むのでテキストのまま)</summary>
+        <summary>テキストで直接編集(取り込み / 除外のリスト、フィルタの有効な値、キー名の変更)</summary>
+        <label class="label" for="includeColumns">取り込みカラム(改行/カンマ区切り。この行順が商品表示順)</label>
+        <textarea id="includeColumns" class="field" rows="4" v-model="includeColumns"></textarea>
+
+        <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
+        <textarea id="excludeColumns" class="field" rows="2" v-model="excludeColumns"></textarea>
         <label class="label" for="filterValues">有効な値(複数可。改行/カンマ区切り。空 = 値が非空なら有効)</label>
         <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
 
@@ -1011,12 +1030,15 @@ const workingSourceId = computed(() => activeSourceId.value)
   cursor: default;
 }
 
-/* 選びの表示と同じ並びの文字列表(紧邻で両方見える) */
-.order-line {
-  margin: 8px 0 0;
-  font-size: 13px;
-  color: var(--muted, #94a3b8);
-  overflow-wrap: anywhere;
+/* このタブに見えない旧名(リネームされた列)は行の末尾に注記を添える */
+.col-row.missing {
+  border-color: #5b3a44;
+}
+
+.col-suffix {
+  font-size: 12px;
+  color: var(--danger, #f87171);
+  white-space: nowrap;
 }
 
 /* カラムのチップはタップで切り替わる(実測の指摘「クリック感が無い」対策: hover でアクセント) */
