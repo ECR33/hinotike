@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SOURCE,
   columnIncluded,
+  columnOrderOf,
+  moveColumn,
   missingColumns,
   snapshotInclude,
   toggleColumn,
@@ -509,5 +511,39 @@ describe('カラムの候補選択(画面のチップはテキスト欄を単一
     const toggled = toggleColumn('学年', [], [], headers)
     const source = normalizeSource({ ...DEFAULT_SOURCE, codeColumn: 'ID', includeColumns: toggled.include, excludeColumns: toggled.exclude })
     expect(selectColumns(headers, source)).toEqual(['ID', '氏名', '購入金額', '入金状況'])
+  })
+})
+
+
+describe('取り込み列の並び順(商品表示順 = productOrderKeys の行順)を ↑↓ で変える', () => {
+  const headers = ['ID', 'ひのドッグ(個数)', 'カツサンド(個数)', '氏名']
+
+  it('暗黙の全カラムから ↑↓ すると明示リストに写って順が変わる', async () => {
+    const { productOrderKeys } = await import('../../shared/utils/items')
+    const moved = moveColumn('カツサンド(個数)', [], [], headers, -1)
+    // ↑ は 1つ前と交換(先頭からは動かない)
+    expect(moved).toEqual(['ID', 'カツサンド(個数)', 'ひのドッグ(個数)', '氏名'])
+    // 表示順に写る(个数系だけ残す = result の商品欄の並び)
+    expect(productOrderKeys(moved, {})).toEqual(['カツサンド(個数)', 'ひのドッグ(個数)'])
+  })
+
+  it('除けている列は順を持たないので移動は何もしない', () => {
+    expect(moveColumn('氏名', [], ['氏名'], headers, 1)).toEqual(['ID', 'ひのドッグ(個数)', 'カツサンド(個数)'])
+    expect(columnOrderOf('氏名', [], ['氏名'], headers)).toBeNull()
+  })
+
+  it('先頭/最後尾の移動は何もしない(↑ は先頭で効かない)', () => {
+    expect(moveColumn('ID', [], [], headers, -1)).toEqual(headers)
+    expect(moveColumn('氏名', [], [], headers, 1)).toEqual(headers)
+  })
+
+  it('columnOrderOf は取り込みリストの位置(1始まり)と暗黙のヘッダー順の両方で同じ番号を出す', () => {
+    expect(columnOrderOf('氏名', ['氏名', 'ID'], [], headers)).toBe(1)
+    expect(columnOrderOf('氏名', [], [], headers)).toBe(4)
+  })
+
+  it('rename 後は rename 後のキーで表示順が出る', async () => {
+    const { productOrderKeys } = await import('../../shared/utils/items')
+    expect(productOrderKeys(['ひのドッグ(個数)', 'カツサンド(個数)'], { 'カツサンド(個数)': 'パン(個数)' })).toEqual(['ひのドッグ(個数)', 'パン(個数)'])
   })
 })

@@ -304,6 +304,35 @@ export function snapshotInclude(headers: string[], include: string[], exclude: s
   return headers.filter((h) => columnIncluded(h, include, exclude))
 }
 
+/**
+ * ↑↓ で取り込み列の**並び順**を変える(`productOrderKeys` = 取り込みリストの行順が商品表示順)。
+ * 暗黙の「全カラム − 除外」から操作したときは先に明示リストに写す(順を確定しないと並び替えの意味が無い)。
+ * 除けている列は順を持たないのでそのまま返す。範囲外の移動は何もしない。
+ */
+export function moveColumn(
+  name: string,
+  include: string[],
+  exclude: string[],
+  headers: string[],
+  dir: -1 | 1,
+): string[] {
+  const list = include.length > 0 ? [...include] : snapshotInclude(headers, include, exclude)
+  const i = list.indexOf(name)
+  if (i < 0) return list
+  const j = i + dir
+  if (j < 0 || j >= list.length) return list
+  list.splice(i, 1)
+  list.splice(j, 0, name)
+  return list
+}
+
+/** 取り込みリストでの位置(1始まり)。除けている列は null(順を持たない)。 */
+export function columnOrderOf(name: string, include: string[], exclude: string[], headers: string[]): number | null {
+  if (!columnIncluded(name, include, exclude)) return null
+  if (include.length > 0) return include.indexOf(name) + 1
+  return headers.filter((h) => columnIncluded(h, include, exclude)).indexOf(name) + 1
+}
+
 /** 設定に書いてあるのに今のヘッダーに見えない名前(列の名前が変わった = 旧設定)。 */
 export function missingColumns(names: string[], headers: string[]): string[] {
   return names.filter((n) => !headers.includes(n))

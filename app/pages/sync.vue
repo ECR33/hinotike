@@ -3,7 +3,9 @@ import { describeApiError } from '#shared/utils/apiError'
 import type { MeState } from '#shared/utils/auth'
 import {
   columnIncluded,
+  columnOrderOf,
   missingColumns,
+  moveColumn,
   snapshotInclude,
   SOURCE_NAME_MAX_LENGTH,
   toggleColumn,
@@ -209,6 +211,25 @@ watch(selected, (s) => loadForm(s))
 /** 2つのテキスト欄が単一のソース(`selectColumns` の意味そのまま: 取り込みリスト空 = 全カラム − 除外)。 */
 const includeList = computed<string[]>(() => parseList(includeColumns.value))
 const excludeList = computed<string[]>(() => parseList(excludeColumns.value))
+/** 取り込み列の**並び順**(取り込みリストが空なら ヘッダー順の 全カラム − 除外)。表示順の preview はこれ。 */
+const includeOrder = computed<string[]>(() =>
+  includeList.value.length > 0
+    ? includeList.value
+    : headers.value.filter((h) => columnIncluded(h, includeList.value, excludeList.value)),
+)
+/** 商品表示順はこの並び(`productOrderKeys` が取り込みリストの行順を使う)なので、並び替えると変わる。 */
+const orderPreview = computed(() => includeOrder.value.join(' → '))
+
+/** ↑↓ で取り込み列の順を変える(暗黙の全カラムなら先に明示リストに写す)。 */
+function moveHeader(name: string, dir: -1 | 1): void {
+  includeColumns.value = moveColumn(name, includeList.value, excludeList.value, headers.value, dir).join('\n')
+}
+
+/** 取り込みリストでの位置(1始まり)。除けている列は null。 */
+function orderOf(name: string): number | null {
+  return columnOrderOf(name, includeList.value, excludeList.value, headers.value)
+}
+
 /** 取り込みリストが空なら「全カラム − 除外」モード(画面の要約に書く)。 */
 const columnMode = computed<'include' | 'exclude'>(() => (includeList.value.length > 0 ? 'include' : 'exclude'))
 /** 実際に取り込まれる列数(ヘッダー読取時の要約用)。 */
@@ -675,43 +696,43 @@ const workingSourceId = computed(() => activeSourceId.value)
       </details>
 
       <!-- カラムの指定は**ヘッダーの候補から選ぶ**(シートの中身を読まずに 1行目だけ読む)。
-           手書きは打ち間違いの元なので、タップで決める。候補はそのタブのヘッダー = タブを変えると引き直す -->
+           手書きは打ち間違いの元なので、選択・タップで決める。候補はそのタブのヘッダー = タブを変えると引き直す -->
       <label class="label" for="codeColumn">code カラム(QR 照会キー)</label>
-      <input id="codeColumn" class="field" v-model="codeColumn" placeholder="ID" />
-      <div v-if="headers.length" class="chips scroll-chips">
-        <button
-          v-for="h in headers"
-          :key="h"
-          class="chip"
-          :class="{ active: h === codeColumn.trim() }"
-          type="button"
-          @click="codeColumn = h"
-        >{{ h }}</button>
-      </div>
+      <!-- 選べるのは1つだけ = **ドロップダウン**(チップより場所を取らず、同じ大きさで揃う)。候補が無ければ手入力のまま -->
+      <select v-if="headers.length" id="codeColumn" class="field" v-model="codeColumn">
+        <option v-for="h in headers" :key="h" :value="h">{{ h }}</option>
+        <!-- 旧設定でこのタブに見えない名前は選中のまま出せる(選べないと「今の値」が見えない) -->
+        <option v-if="codeColumn.trim() && !headers.includes(codeColumn.trim())" :value="codeColumn.trim()">
+          {{ codeColumn.trim() }}(このタブに見えない)
+        </option>
+      </select>
+      <input v-else id="codeColumn" class="field" v-model="codeColumn" placeholder="ID" />
       <p v-if="headers.length && codeColumn.trim() && !headers.includes(codeColumn.trim())" class="error">
         code カラム "{{ codeColumn.trim() }}" はこのシートのヘッダーに見えません(取り込みは失敗します)
       </p>
 
-      <label class="label">取り込みカラム({{ columnMode === 'include' ? `選ぶリスト ${includeList.length}列` : `全カラム ${headers.length}列 − 除外 ${excludeList.length}列` }})</label>
-      <!-- 1列タップで 取る ⇄ 除ける が切り替わる。全部取るが既定(取り込みリストが空 = 全カラム) -->
-      <div v-if="headers.length" class="chips scroll-chips">
-        <button
-          v-for="h in headers"
-          :key="h"
-          class="chip"
-          :class="{ excluded: !columnIncluded(h, includeList, excludeList) }"
-          type="button"
-          @click="toggleHeader(h)"
-        >
-          <span class="mark">{{ columnIncluded(h, includeList, excludeList) ? '✓' : '除' }}</span>{{ h }}
-        </button>
+      <label class="label">取り込みカラム(この**並び順が商品表示順**。タップで 取る ⇄ 除ける、↑↓ で順を変える)</label>
+      <!-- 列の選択は**均一の行**(チップは名前によって幅がまちまち = 実測の指摘「統一感がない」)。
+           1行 = 状態(✓ / 除)+ 名前 + 取り込み順の番号 + ↑↓ -->
+      <div v-if="headers.length" class="col-list">
+        <div v-for="h in headers" :key="h" class="col-row" :class="{ off: !columnIncluded(h, includeList, excludeList) }">
+          <button class="col-toggle" type="button" :aria-pressed="columnIncluded(h, includeList, excludeList)" @click="toggleHeader(h)">
+            <span class="col-check">{{ columnIncluded(h, includeList, excludeList) ? '✓' : '除' }}</span>
+            <span class="col-name">{{ h }}</span>
+          </button>
+          <span class="col-num">{{ orderOf(h) ?? '' }}</span>
+          <span class="col-move">
+            <button class="col-btn" type="button" :disabled="orderOf(h) === 1" @click="moveHeader(h, -1)">↑</button>
+            <button class="col-btn" type="button" :disabled="orderOf(h) === includeOrder.length" @click="moveHeader(h, 1)">↓</button>
+          </span>
+        </div>
       </div>
+      <!-- 選びの表示と**同じ並びの文字列表**を紧邻に置く(実測の指摘「両方見えるほうが良い」) -->
+      <p v-if="headers.length" class="order-line">取り込み順({{ includeOrder.length }}列): {{ orderPreview }}</p>
       <div v-if="headers.length" class="actions">
         <button class="btn secondary" type="button" @click="includeEverything">すべて取り込む</button>
         <button class="btn secondary" type="button" @click="freezeInclude">今 取っている列だけ確定</button>
       </div>
-      <p v-if="headers.length" class="muted">取り込まれる列: {{ includedCount }}列(ヘッダー {{ headers.length }}列)</p>
-      <!-- 列の名前が変わると、旧設定の名前はこのタブに見えない = 見える形で警告して消せる -->
       <p v-if="missingInclude.length || missingExclude.length" class="error">
         このタブに見えない名前が設定に残っています: {{ [...missingInclude, ...missingExclude].join(', ') }}
       </p>
@@ -719,29 +740,26 @@ const workingSourceId = computed(() => activeSourceId.value)
         <button class="btn secondary danger" type="button" @click="dropMissingColumns">このタブに見えない名前を消す</button>
       </div>
 
+      <!-- 同じ内容をテキスト欄として紧邻に置く(タップで変わった結果をそのまま直せる) -->
+      <label class="label" for="includeColumns">取り込みカラムをテキストで(改行/カンマ区切り。この行順が商品表示順)</label>
+      <textarea id="includeColumns" class="field" rows="4" v-model="includeColumns"></textarea>
+
+      <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
+      <textarea id="excludeColumns" class="field" rows="2" v-model="excludeColumns"></textarea>
+
       <label class="label" for="filterColumn">行フィルタのカラム(有効レコードを表す列。空 = フィルタなし)</label>
-      <input id="filterColumn" class="field" v-model="filterColumn" placeholder="例: 有効 / 入金状況" />
-      <div v-if="headers.length" class="chips scroll-chips">
-        <button class="chip" :class="{ active: filterColumn.trim() === '' }" type="button" @click="filterColumn = ''">フィルタなし</button>
-        <button
-          v-for="h in headers"
-          :key="h"
-          class="chip"
-          :class="{ active: h === filterColumn.trim() }"
-          type="button"
-          @click="filterColumn = h"
-        >{{ h }}</button>
-      </div>
+      <select v-if="headers.length" id="filterColumn" class="field" v-model="filterColumn">
+        <option value="">フィルタなし</option>
+        <option v-for="h in headers" :key="h" :value="h">{{ h }}</option>
+        <option v-if="filterColumn.trim() && !headers.includes(filterColumn.trim())" :value="filterColumn.trim()">
+          {{ filterColumn.trim() }}(このタブに見えない)
+        </option>
+      </select>
+      <input v-else id="filterColumn" class="field" v-model="filterColumn" placeholder="例: 有効 / 入金状況" />
 
       <!-- 値・rename は候補が出せない(中身は読まない)のでテキストのまま。折りたたみで場所を取らない -->
       <details class="notes">
-        <summary>テキストで直接編集(取り込み / 除外のリスト、フィルタの有効な値、キー名の変更)</summary>
-        <label class="label" for="includeColumns">取り込みカラム(空 = 全カラム。改行/カンマ区切り。個数カラムの並び順が照会結果の商品表示順になります)</label>
-        <textarea id="includeColumns" class="field" rows="6" v-model="includeColumns"></textarea>
-
-        <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
-        <textarea id="excludeColumns" class="field" rows="3" v-model="excludeColumns"></textarea>
-
+        <summary>フィルタの有効な値とキー名の変更(候補が出せない = シートの中身を読むのでテキストのまま)</summary>
         <label class="label" for="filterValues">有効な値(複数可。改行/カンマ区切り。空 = 値が非空なら有効)</label>
         <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
 
@@ -882,6 +900,115 @@ const workingSourceId = computed(() => activeSourceId.value)
 }
 
 /* カラムの候補(ヘッダー)。長いシートだと 30列以上になるので**スクロール箱**にして場所を取らない */
+/* 列の選択は**均一の行**(チップは名前によって幅がまちまち = 実測の指摘「統一感がない」)。
+   1行 = 状態(✓ / 除)+ 名前 + 取り込み順の番号 + ↑↓。長いシートはスクロール箱に収める */
+.col-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.col-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid #2b3a52;
+  border-radius: 8px;
+  background: #111c2b;
+}
+
+.col-row.off {
+  border-color: #334155;
+  background: #0d1722;
+}
+
+.col-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 4px;
+  border: 0;
+  background: transparent;
+  font-size: 15px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.col-toggle:hover,
+.col-toggle:focus-visible {
+  color: var(--accent, #38bdf8);
+}
+
+.col-check {
+  min-width: 22px;
+  color: var(--accent, #38bdf8);
+}
+
+.col-row.off .col-check {
+  color: var(--danger, #f87171);
+}
+
+.col-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 取り込み順の番号(並び順が商品表示順なので位置が見える) */
+.col-num {
+  min-width: 24px;
+  font-size: 12px;
+  color: var(--accent, #38bdf8);
+  text-align: center;
+}
+
+.col-row.off .col-num {
+  color: #475569;
+}
+
+.col-move {
+  display: flex;
+  gap: 4px;
+}
+
+.col-btn {
+  min-width: 34px;
+  padding: 6px 8px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  background: #0f172a;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.col-btn:hover:not(:disabled),
+.col-btn:focus-visible {
+  border-color: var(--accent, #38bdf8);
+}
+
+.col-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 選びの表示と同じ並びの文字列表(紧邻で両方見える) */
+.order-line {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted, #94a3b8);
+  overflow-wrap: anywhere;
+}
+
 /* カラムのチップはタップで切り替わる(実測の指摘「クリック感が無い」対策: hover でアクセント) */
 .chip:hover,
 .chip:focus-visible {
