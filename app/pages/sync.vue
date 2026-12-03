@@ -555,13 +555,11 @@ const workingSourceId = computed(() => activeSourceId.value)
       <div v-if="loadingSheetNames" class="loading">
         <span class="spinner" aria-hidden="true"></span>シートを読み込み中…
       </div>
+      <!-- 貼ったシートの確認。リンクは**枠も下線も無い**さり気ない形(色と文字の大きさだけで立てる)。
+           実測の指摘: 筆画が潰れて読めない → 色を accent(コントラスト 8.3:1)・15px・weight 500 にしている -->
       <p v-else-if="spreadsheetTitle" class="muted">
-        このシート: <strong>{{ spreadsheetTitle }}</strong>
-      </p>
-      <!-- 「Drive で開く」は長い案内文の中にあると小さい筆画が潰れて読めない(実測の指摘)。
-           1行に独立させて、大きく・太く・下線付きで出す = 押す場所がはっきり見える -->
-      <p v-if="resolvedSpreadsheetId" class="open-line">
-        <a class="open-link" :href="`https://docs.google.com/spreadsheets/d/${resolvedSpreadsheetId}/edit`" target="_blank" rel="noopener">Drive で開く</a>
+        このシート: <strong>{{ spreadsheetTitle }}</strong><span v-if="resolvedSpreadsheetId"> ·
+          <a class="open-link" :href="`https://docs.google.com/spreadsheets/d/${resolvedSpreadsheetId}/edit`" target="_blank" rel="noopener">Drive で開く</a></span>
       </p>
       <p v-if="parsedFromLink" class="muted">
         リンクから ID を取り出しました: <span class="mono breakable">{{ resolvedSpreadsheetId }}</span>
@@ -766,19 +764,10 @@ const workingSourceId = computed(() => activeSourceId.value)
   color: var(--danger, #f87171);
 }
 
-/* シートを開くリンク(1行に独立)。読みやすく大きく、タップ面積も確保 */
-.open-line {
-  margin: 6px 0 0;
-}
-
+/* シートを開くリンク(案内文の中にさり気なく置く)。色と大きさだけで立て、枠・下線は無い */
 .open-link {
-  display: inline-block;
-  font-size: 16px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border: 1px solid var(--accent, #38bdf8);
-  border-radius: 8px;
-  background: #122031;
+  font-size: 15px;
+  font-weight: 500;
 }
 
 /* 貼り付けた後のシート読み中(ボタン押しが効いていることを見せる) */

@@ -133,18 +133,19 @@ h1 { font-size: 22px; margin: 6px 0; }
 h2 { font-size: 18px; margin: 12px 0 8px; }
 .muted { color: var(--muted); font-size: 14px; }
 /* 本文の中の情報リンク。既定の青は小さい文字だと筆画が潰れて読めない(実測の指摘)ので、
-   高コントラスト + 下線 + やや大きい文字に固定する(`.btn` は別の形なので触らない)。 */
+   色と文字の大きさだけで立てる(**枠・下線での強調はしない** — 実測の指摘「下線などで強調しなくてよい」)。
+   押せる場所下線は hover / focus-visible のときだけ出す(触る前提では場所が分かる)。 */
 a:not(.btn):not(.nav-item):not(.menu-item) {
   color: var(--accent);
-  font-weight: 600;
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
+  font-weight: 500;
+  text-decoration: none;
 }
 
 a:not(.btn):not(.nav-item):not(.menu-item):hover,
 a:not(.btn):not(.nav-item):not(.menu-item):focus-visible {
   color: #7dd6f5;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .error { color: var(--danger); font-size: 14px; }
