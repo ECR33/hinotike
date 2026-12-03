@@ -5,6 +5,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SOURCE,
+  columnIncluded,
+  missingColumns,
+  snapshotInclude,
+  toggleColumn,
   IMPORT_PAGE_MAX,
   IMPORT_PAGE_SIZE,
   MAX_IMPORT_ROWS,
@@ -459,5 +463,51 @@ describe('chunk(バッチ分割)と上限定数', () => {
     const { OFFLINE_ITEM_MAX } = await import('../../shared/utils/offline')
     expect(MAX_IMPORT_ROWS).toBeGreaterThan(0)
     expect(MAX_IMPORT_ROWS).toBeLessThanOrEqual(OFFLINE_ITEM_MAX)
+  })
+})
+
+
+describe('カラムの候補選択(画面のチップはテキスト欄を単一のソースにする)', () => {
+  const headers = ['ID', '氏名', '学年', '購入金額', '入金状況']
+
+  it('取り込みリストが空 = 全カラム − 除外(除外リストだけ使う)', () => {
+    expect(columnIncluded('氏名', [], ['学年'])).toBe(true)
+    expect(columnIncluded('学年', [], ['学年'])).toBe(false)
+    // 実際の取り込み列の選び方(selectColumns)と同じ結果になる
+    const source = normalizeSource({ ...DEFAULT_SOURCE, includeColumns: [], excludeColumns: ['学年'] })
+    expect(selectColumns(headers, source)).toEqual(['ID', '氏名', '購入金額', '入金状況'])
+  })
+
+  it('取り込みリストが有ればその列だけ(除外は無視される)', () => {
+    expect(columnIncluded('氏名', ['氏名', 'ID'], ['氏名'])).toBe(true)
+    expect(columnIncluded('学年', ['氏名', 'ID'], ['氏名'])).toBe(false)
+  })
+
+  it('タップで 取る ⇄ 除ける が切り替わる(空の取り込みリストは 除外側で扱う)', () => {
+    const first = toggleColumn('学年', [], [], headers)
+    expect(first).toEqual({ include: [], exclude: ['学年'] })
+    const back = toggleColumn('学年', first.include, first.exclude, headers)
+    expect(back).toEqual({ include: [], exclude: [] })
+  })
+
+  it('取り込みリストから最後の列が消えても「全カラム」に読み替えない(1列除けた状態を明示リストにする)', () => {
+    const r = toggleColumn('氏名', ['氏名'], [], headers)
+    expect(r.include).toEqual(['ID', '学年', '購入金額', '入金状況'])
+    expect(r.exclude).toEqual([])
+  })
+
+  it('snapshotInclude は暗黙の「全カラム − 除外」を明示リストに写す', () => {
+    expect(snapshotInclude(headers, [], ['学年', '入金状況'])).toEqual(['ID', '氏名', '購入金額'])
+  })
+
+  it('missingColumns はタブに見えない旧名を出す(リネームされた列の検出)', () => {
+    expect(missingColumns(['氏名', '旧氏名'], headers)).toEqual(['旧氏名'])
+    expect(missingColumns([], headers)).toEqual([])
+  })
+
+  it('チップで選んだ列は code カラムの自動追加も含めて selectColumns と一致する', () => {
+    const toggled = toggleColumn('学年', [], [], headers)
+    const source = normalizeSource({ ...DEFAULT_SOURCE, codeColumn: 'ID', includeColumns: toggled.include, excludeColumns: toggled.exclude })
+    expect(selectColumns(headers, source)).toEqual(['ID', '氏名', '購入金額', '入金状況'])
   })
 })

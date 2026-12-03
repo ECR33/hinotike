@@ -6,7 +6,7 @@ import {
   type SheetAccessReason,
   type SheetNamesResponse,
 } from '#shared/utils/sync'
-import { readServiceAccountKey, sheetMeta, sheetsAccessToken } from '../utils/googleSheets'
+import { readServiceAccountKey, sheetHeaders, sheetMeta, sheetsAccessToken } from '../utils/googleSheets'
 
 /**
  * 1シートを**サービスアカウントが読めるか** + シート名とワークシート名の一覧(登録済みユーザのみ)。
@@ -21,7 +21,9 @@ import { readServiceAccountKey, sheetMeta, sheetsAccessToken } from '../utils/go
 export default defineEventHandler(async (event): Promise<SheetNamesResponse> => {
   await requireRegisteredUser(event)
 
-  const id = spreadsheetIdFrom(getQuery(event)?.spreadsheetId)
+  const query = getQuery(event)
+  const id = spreadsheetIdFrom(query?.spreadsheetId)
+  const requested = typeof query?.worksheet === 'string' ? query.worksheet.trim() : ''
   const base: SheetNamesResponse = {
     spreadsheetId: id,
     ok: false,
@@ -29,6 +31,8 @@ export default defineEventHandler(async (event): Promise<SheetNamesResponse> => 
     reason: 'read_failed',
     titles: [],
     spreadsheetTitle: null,
+    headers: null,
+    headerWorksheet: null,
   }
 
   if (!isSafeSpreadsheetId(id)) {
@@ -43,7 +47,18 @@ export default defineEventHandler(async (event): Promise<SheetNamesResponse> => 
   try {
     const token = await sheetsAccessToken(sa)
     const meta = await sheetMeta(id, token)
-    return { ...base, ok: true, reason: 'ok', titles: meta.titles, spreadsheetTitle: meta.spreadsheetTitle }
+    // ヘッダーは対象タブの 1行目だけ読む(中身は読まない)。指定タブが無ければ最初のシートにフォールバックする
+    const target = meta.titles.includes(requested) ? requested : (meta.titles[0] ?? '')
+    const headers = target ? await sheetHeaders(id, token, target) : []
+    return {
+      ...base,
+      ok: true,
+      reason: 'ok',
+      titles: meta.titles,
+      spreadsheetTitle: meta.spreadsheetTitle,
+      headers,
+      headerWorksheet: target || null,
+    }
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     return { ...base, reason: sheetAccessReasonOf(message), error: message }

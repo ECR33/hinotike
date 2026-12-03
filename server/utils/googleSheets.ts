@@ -243,6 +243,26 @@ export async function sheetMeta(
 }
 
 /**
+ * 対象ワークシートの**1行目(ヘッダー)**を読む(取り込みカラムの候補出し用。セルの中身は読まない)。
+ * シートの名前は Spaces を含むので range は丸ごと URL エンコードする。列は **A1:AZ1(52列)**まで
+ * (実運用のフォーム回答シートはこれ以内。それより右の列は候補に出ない = プレビューで確認する)。
+ */
+export async function sheetHeaders(spreadsheetId: string, token: string, worksheet: string): Promise<string[]> {
+  const range = encodeURIComponent(`${worksheet}!A1:AZ1`)
+  const res = await fetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${range}`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`ヘッダーの取得失敗 (${res.status}): ${body.slice(0, 200)}`)
+  }
+  const json = (await res.json()) as { values?: unknown[][] }
+  const row = json.values?.[0] ?? []
+  return row.map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean)
+}
+
+/**
  * **サービスアカウントがそのシートを読めるか**(読み取りの成否だけ見る。内容は返さない)。
  * 候補はこのアプリが作らない(シートの選択は Drive アプリで行い、リンクを貼り付ける)ので、
  * 貼り付けたシートがアプリ側から読めるかは保存前検証で確認する

@@ -262,6 +262,53 @@ export function selectColumns(headers: string[], source: SyncSource): string[] {
   return columns
 }
 
+/**
+ * ── カラムの「候補から選ぶ」支援(画面のチップ用)。テキスト欄(`includeColumns` / `excludeColumns`)を
+ * 単一のソースとして扱い、`selectColumns` の意味(取り込みリストが空 = 全カラム − 除外)そのままにする。
+ */
+
+/** その列が今「取り込まれる」か(取り込みリストが空なら 全カラム − 除外)。 */
+export function columnIncluded(name: string, include: string[], exclude: string[]): boolean {
+  if (include.length > 0) return include.includes(name)
+  return !exclude.includes(name)
+}
+
+/**
+ * 列をタップして 取る ⇄ 除ける を切り替えた結果のリスト。
+ * 取り込みリストが**空から**始まったときは「除ける」側で扱う(全カラムから除外 = 今の意味と同じ)。
+ * 取り込みリストが最後から消えて空になると「全カラム」に読み替わるので、そのときは
+ * 明示リストを `headers` から作り直す(1列だけ除けた状態を「全カラム」にしない)。
+ */
+export function toggleColumn(
+  name: string,
+  include: string[],
+  exclude: string[],
+  headers: string[],
+): { include: string[]; exclude: string[] } {
+  const on = columnIncluded(name, include, exclude)
+  if (include.length > 0) {
+    const next = on ? include.filter((c) => c !== name) : [...include, name]
+    if (next.length === 0) return { include: headers.filter((h) => h !== name), exclude }
+    return { include: next, exclude }
+  }
+  return { include, exclude: on ? [...exclude, name] : exclude.filter((c) => c !== name) }
+}
+
+/** 「すべて取り込む」(取り込み・除外とも空 = 全カラム)。 */
+export function includeAllColumns(): { include: string[]; exclude: string[] } {
+  return { include: [], exclude: [] }
+}
+
+/** 「今 取っている列だけ確定」(暗黙の全カラムを明示リストに写す)。 */
+export function snapshotInclude(headers: string[], include: string[], exclude: string[]): string[] {
+  return headers.filter((h) => columnIncluded(h, include, exclude))
+}
+
+/** 設定に書いてあるのに今のヘッダーに見えない名前(列の名前が変わった = 旧設定)。 */
+export function missingColumns(names: string[], headers: string[]): string[] {
+  return names.filter((n) => !headers.includes(n))
+}
+
 /** worksheets 一覧から対象タイトルを選ぶ(一致なしなら最初)。 */
 export function sheetTitleFor(titles: string[], worksheet: string | null): string | null {
   if (titles.length === 0) return null
@@ -431,6 +478,14 @@ export interface SheetNamesResponse {
    * 読取成功時にのみ入る(失敗は null)。
    */
   spreadsheetTitle: string | null
+  /**
+   * 対象ワークシートの**ヘッダー(1行目)**の列名(A1:AZ1 まで。空セルは落とす)。
+   * code / 取り込み / 除外 / フィルタのカラムを「手で写す」のではなく**候補から選べる**ようにする材料。
+   * 対象は `worksheet`(未指定は最初のシート)。読取失敗は null。
+   */
+  headers: string[] | null
+  /** ヘッダー读了の対象ワークシート(不一致フォールバックは最初のシート)。 */
+  headerWorksheet: string | null
 }
 
 /**

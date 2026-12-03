@@ -2,7 +2,11 @@
 import { describeApiError } from '#shared/utils/apiError'
 import type { MeState } from '#shared/utils/auth'
 import {
+  columnIncluded,
+  missingColumns,
+  snapshotInclude,
   SOURCE_NAME_MAX_LENGTH,
+  toggleColumn,
   spreadsheetIdFrom,
   spreadsheetIdWasParsedFromLink,
   type ImportPageResponse,
@@ -76,6 +80,10 @@ const parsedFromLink = computed(() => spreadsheetIdWasParsedFromLink(spreadsheet
 const AUTO_DATASET_NAME_RE = /^新しいデータセット \d+$/
 /** 読み取れたシート(Spreadsheet)のファイル名。URL には名前が入らないので「これを選んだ」の確認に使う。 */
 const spreadsheetTitle = ref<string | null>(null)
+/** 対象ワークシートのヘッダー(1行目)。カラムの候補はこのリストから選ぶ(中身は読まない)。 */
+const headers = ref<string[]>([])
+/** ヘッダー读了の対象タブ(server が決めた値。指定タブが無ければ最初のシート)。 */
+const headerWorksheet = ref<string | null>(null)
 
 const loadingSheetNames = ref(false)
 const sheetNames = ref<string[]>([])
@@ -87,20 +95,31 @@ const copiedEmail = ref(false)
 /** 貼り付け・入力の連打でシート読みを連発しないための猶待(debounce)。 */
 let sheetTimer: ReturnType<typeof setTimeout> | null = null
 
-/** ID 欄が変わったら、前のシートの情報(シート名・タブ一覧・共有の確認)は捨てて、ID が解決できれば自動で引き直す。 */
+/** 現在の ID + 選ばれたタブでシート情報(タブ一覧・シート名・ヘッダー)を引き直す(猶待付き)。 */
+function scheduleSheetFetch(): void {
+  if (sheetTimer) clearTimeout(sheetTimer)
+  if (!resolvedSpreadsheetId.value || loadingSheetNames.value) return
+  sheetTimer = setTimeout(() => {
+    sheetTimer = null
+    void loadSheetNames(resolvedSpreadsheetId.value)
+  }, 300)
+}
+
+/** ID 欄が変わったら、前のシートの情報(シート名・タブ一覧・ヘッダー・共有の確認)は捨てて、ID が解決できれば自動で引き直す。 */
 watch(resolvedSpreadsheetId, (id) => {
   sheetNames.value = []
   spreadsheetTitle.value = null
+  headers.value = []
+  headerWorksheet.value = null
   sheetNamesNote.value = null
   sheetNamesReason.value = 'ok'
   copiedEmail.value = false
-  if (sheetTimer) clearTimeout(sheetTimer)
-  if (!id || loadingSheetNames.value) return
-  sheetTimer = setTimeout(() => {
-    sheetTimer = null
-    void loadSheetNames(id)
-  }, 300)
+  if (!id) return
+  scheduleSheetFetch()
 })
+
+/** タブ(ワークシート名)を変えるとそのタブのヘッダーを引き直す(カラムの候補はそのタブのもの)。 */
+watch(worksheet, () => scheduleSheetFetch())
 
 onBeforeUnmount(() => {
   if (sheetTimer) clearTimeout(sheetTimer)
@@ -135,11 +154,13 @@ async function loadSheetNames(id: string): Promise<void> {
   sheetNamesNote.value = null
   try {
     const res = await $fetch<SheetNamesResponse>('/api/sheet-names', {
-      query: { spreadsheetId: id },
+      query: { spreadsheetId: id, ...(worksheet.value.trim() ? { worksheet: worksheet.value.trim() } : {}) },
       headers: useRequestHeaders(['cookie']),
     })
     sheetNames.value = res.ok ? res.titles : []
     spreadsheetTitle.value = res.ok ? res.spreadsheetTitle : null
+    headers.value = res.ok ? (res.headers ?? []) : []
+    headerWorksheet.value = res.ok ? res.headerWorksheet : null
     sheetNamesReason.value = res.ok ? 'ok' : res.reason
     sheetNamesNote.value = res.ok ? null : (res.error ?? 'シートの読み取りに失敗しました')
     // 自動命名(未保存の新規ドラフト)や空の名前は、読めたシート名をそのまま表示名にする
@@ -183,6 +204,45 @@ function loadForm(source: SyncSource | null): void {
 }
 loadForm(sources.value[0] ?? null)
 watch(selected, (s) => loadForm(s))
+
+// ── カラムの選択(ヘッダーの候補から選ぶ)─────────────────────────────────────
+/** 2つのテキスト欄が単一のソース(`selectColumns` の意味そのまま: 取り込みリスト空 = 全カラム − 除外)。 */
+const includeList = computed<string[]>(() => parseList(includeColumns.value))
+const excludeList = computed<string[]>(() => parseList(excludeColumns.value))
+/** 取り込みリストが空なら「全カラム − 除外」モード(画面の要約に書く)。 */
+const columnMode = computed<'include' | 'exclude'>(() => (includeList.value.length > 0 ? 'include' : 'exclude'))
+/** 実際に取り込まれる列数(ヘッダー読取時の要約用)。 */
+const includedCount = computed(() =>
+  headers.value.filter((h) => columnIncluded(h, includeList.value, excludeList.value)).length,
+)
+/** 設定に書いてあるのに今のタブに見えない名前(列名が変わった旧設定)。 */
+const missingInclude = computed(() => missingColumns(includeList.value, headers.value))
+const missingExclude = computed(() => missingColumns(excludeList.value, headers.value))
+
+/** 列をタップして 取る ⇄ 除ける を切り替える(shared/utils/sync の `toggleColumn`)。 */
+function toggleHeader(name: string): void {
+  const next = toggleColumn(name, includeList.value, excludeList.value, headers.value)
+  includeColumns.value = next.include.join('\n')
+  excludeColumns.value = next.exclude.join('\n')
+}
+
+/** 取り込み・除外を空に戻す(= 全カラム)。 */
+function includeEverything(): void {
+  includeColumns.value = ''
+  excludeColumns.value = ''
+}
+
+/** 暗黙の「全カラム − 除外」を明示の取り込みリストに写す(以後は選んだ列だけ)。 */
+function freezeInclude(): void {
+  includeColumns.value = snapshotInclude(headers.value, includeList.value, excludeList.value).join('\n')
+  excludeColumns.value = ''
+}
+
+/** 今のタブに見えない名前を 取り込み / 除外 のリストから落とす(リネームされた列の旧設定)。 */
+function dropMissingColumns(): void {
+  includeColumns.value = includeList.value.filter((n) => headers.value.includes(n)).join('\n')
+  excludeColumns.value = excludeList.value.filter((n) => headers.value.includes(n)).join('\n')
+}
 
 /** 改行/カンマ区切りを項目リストへ。 */
 function parseList(text: string): string[] {
@@ -614,23 +674,80 @@ const workingSourceId = computed(() => activeSourceId.value)
         <p class="muted">アプリの読み取り先(共有する相手): <span class="mono breakable">{{ serviceAccountEmail ?? '鍵未設定' }}</span></p>
       </details>
 
+      <!-- カラムの指定は**ヘッダーの候補から選ぶ**(シートの中身を読まずに 1行目だけ読む)。
+           手書きは打ち間違いの元なので、タップで決める。候補はそのタブのヘッダー = タブを変えると引き直す -->
       <label class="label" for="codeColumn">code カラム(QR 照会キー)</label>
       <input id="codeColumn" class="field" v-model="codeColumn" placeholder="ID" />
+      <div v-if="headers.length" class="chips scroll-chips">
+        <button
+          v-for="h in headers"
+          :key="h"
+          class="chip"
+          :class="{ active: h === codeColumn.trim() }"
+          type="button"
+          @click="codeColumn = h"
+        >{{ h }}</button>
+      </div>
+      <p v-if="headers.length && codeColumn.trim() && !headers.includes(codeColumn.trim())" class="error">
+        code カラム "{{ codeColumn.trim() }}" はこのシートのヘッダーに見えません(取り込みは失敗します)
+      </p>
 
-      <label class="label" for="includeColumns">取り込みカラム(空 = 全カラム。改行/カンマ区切り。個数カラムの並び順が照会結果の商品表示順になります)</label>
-      <textarea id="includeColumns" class="field" rows="8" v-model="includeColumns"></textarea>
-
-      <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
-      <textarea id="excludeColumns" class="field" rows="3" v-model="excludeColumns"></textarea>
+      <label class="label">取り込みカラム({{ columnMode === 'include' ? `選ぶリスト ${includeList.length}列` : `全カラム ${headers.length}列 − 除外 ${excludeList.length}列` }})</label>
+      <!-- 1列タップで 取る ⇄ 除ける が切り替わる。全部取るが既定(取り込みリストが空 = 全カラム) -->
+      <div v-if="headers.length" class="chips scroll-chips">
+        <button
+          v-for="h in headers"
+          :key="h"
+          class="chip"
+          :class="{ excluded: !columnIncluded(h, includeList, excludeList) }"
+          type="button"
+          @click="toggleHeader(h)"
+        >
+          <span class="mark">{{ columnIncluded(h, includeList, excludeList) ? '✓' : '除' }}</span>{{ h }}
+        </button>
+      </div>
+      <div v-if="headers.length" class="actions">
+        <button class="btn secondary" type="button" @click="includeEverything">すべて取り込む</button>
+        <button class="btn secondary" type="button" @click="freezeInclude">今 取っている列だけ確定</button>
+      </div>
+      <p v-if="headers.length" class="muted">取り込まれる列: {{ includedCount }}列(ヘッダー {{ headers.length }}列)</p>
+      <!-- 列の名前が変わると、旧設定の名前はこのタブに見えない = 見える形で警告して消せる -->
+      <p v-if="missingInclude.length || missingExclude.length" class="error">
+        このタブに見えない名前が設定に残っています: {{ [...missingInclude, ...missingExclude].join(', ') }}
+      </p>
+      <div v-if="missingInclude.length || missingExclude.length" class="actions">
+        <button class="btn secondary danger" type="button" @click="dropMissingColumns">このタブに見えない名前を消す</button>
+      </div>
 
       <label class="label" for="filterColumn">行フィルタのカラム(有効レコードを表す列。空 = フィルタなし)</label>
       <input id="filterColumn" class="field" v-model="filterColumn" placeholder="例: 有効 / 入金状況" />
+      <div v-if="headers.length" class="chips scroll-chips">
+        <button class="chip" :class="{ active: filterColumn.trim() === '' }" type="button" @click="filterColumn = ''">フィルタなし</button>
+        <button
+          v-for="h in headers"
+          :key="h"
+          class="chip"
+          :class="{ active: h === filterColumn.trim() }"
+          type="button"
+          @click="filterColumn = h"
+        >{{ h }}</button>
+      </div>
 
-      <label class="label" for="filterValues">有効な値(複数可。改行/カンマ区切り。空 = 値が非空なら有効)</label>
-      <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
+      <!-- 値・rename は候補が出せない(中身は読まない)のでテキストのまま。折りたたみで場所を取らない -->
+      <details class="notes">
+        <summary>テキストで直接編集(取り込み / 除外のリスト、フィルタの有効な値、キー名の変更)</summary>
+        <label class="label" for="includeColumns">取り込みカラム(空 = 全カラム。改行/カンマ区切り。個数カラムの並び順が照会結果の商品表示順になります)</label>
+        <textarea id="includeColumns" class="field" rows="6" v-model="includeColumns"></textarea>
 
-      <label class="label" for="rename">キー名の変更(1行 1ペア: <span class="mono">元 -&gt; 新</span>)</label>
-      <textarea id="rename" class="field" rows="3" v-model="renameText"></textarea>
+        <label class="label" for="excludeColumns">除外カラム(取り込みカラムが空のとき有効)</label>
+        <textarea id="excludeColumns" class="field" rows="3" v-model="excludeColumns"></textarea>
+
+        <label class="label" for="filterValues">有効な値(複数可。改行/カンマ区切り。空 = 値が非空なら有効)</label>
+        <textarea id="filterValues" class="field" rows="3" v-model="filterValues"></textarea>
+
+        <label class="label" for="rename">キー名の変更(1行 1ペア: <span class="mono">元 -&gt; 新</span>)</label>
+        <textarea id="rename" class="field" rows="3" v-model="renameText"></textarea>
+      </details>
 
       <label class="label checkbox">
         <input id="dsEnabled" type="checkbox" v-model="enabledFlag" />
@@ -761,6 +878,35 @@ const workingSourceId = computed(() => activeSourceId.value)
 }
 
 .chip.danger {
+  color: var(--danger, #f87171);
+}
+
+/* カラムの候補(ヘッダー)。長いシートだと 30列以上になるので**スクロール箱**にして場所を取らない */
+/* カラムのチップはタップで切り替わる(実測の指摘「クリック感が無い」対策: hover でアクセント) */
+.chip:hover,
+.chip:focus-visible {
+  border-color: var(--accent, #38bdf8);
+  cursor: pointer;
+}
+
+.scroll-chips {
+  max-height: 200px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+/* 今 取り込まれない列(除けている)は薄く見せる = ✓ と 除 の区別が一目で分かる */
+.chip.excluded {
+  border-color: #3a4a63;
+  color: var(--muted, #94a3b8);
+}
+
+.mark {
+  margin-right: 4px;
+  color: var(--accent, #38bdf8);
+}
+
+.chip.excluded .mark {
   color: var(--danger, #f87171);
 }
 
