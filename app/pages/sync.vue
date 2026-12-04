@@ -118,15 +118,21 @@ watch(resolvedSpreadsheetId, (id) => {
   headerWorksheet.value = null
   filterValueCandidates.value = []
   filterValuesReason.value = 'ok'
+  filterValueKey = ''
   sheetNamesNote.value = null
   sheetNamesReason.value = 'ok'
   copiedEmail.value = false
   if (!id) return
   scheduleSheetFetch()
+  // 別のシートに変わったら、選ばれているカラムの値もそのシートの値を引き直す(watch(filterColumn) は発火しない)
+  if (import.meta.client) scheduleFilterValueFetch()
 })
 
 /** タブ(ワークシート名)を変えるとそのタブのヘッダーを引き直す(カラムの候補はそのタブのもの)。 */
-watch(worksheet, () => scheduleSheetFetch())
+watch(worksheet, () => {
+  scheduleSheetFetch()
+  if (import.meta.client) scheduleFilterValueFetch()
+})
 
 onBeforeUnmount(() => {
   if (sheetTimer) clearTimeout(sheetTimer)
@@ -284,11 +290,15 @@ const filterValuesNote = computed(() => {
 })
 
 let filterValueTimer: ReturnType<typeof setTimeout> | null = null
+/** 最後に読んだ (ID・タブ・カラム)。同じ組み合わせの再読みはしない(初期読込みとタブ読込みの重複を防ぐ)。 */
+let filterValueKey = ''
 
 /** 選んだカラムの値を集計して候補を出す(連打しない)。 */
 async function loadFilterValues(column: string): Promise<void> {
   const id = resolvedSpreadsheetId.value
   if (!id) return
+  const key = `${id}|${worksheet.value.trim()}|${column}`
+  if (key === filterValueKey) return
   loadingFilterValues.value = true
   filterValueCandidates.value = []
   filterValuesReason.value = 'ok'
@@ -305,27 +315,43 @@ async function loadFilterValues(column: string): Promise<void> {
     filterValuesReason.value = res.ok ? 'ok' : res.reason
     filterValuesRead.value = res.rowsRead
     filterValuesTruncated.value = res.truncated
+    filterValueKey = key
   } catch (e: unknown) {
     filterValueCandidates.value = []
     filterValuesReason.value = 'read_failed'
+    filterValueKey = ''
     void describeApiError(e)
   } finally {
     loadingFilterValues.value = false
   }
 }
 
-/** カラムを変えたら(犹待して)その列の値を引き直す。空 = フィルタなし = 候補も読まない。 */
-watch(filterColumn, (column) => {
+/** 犹待してその列の値を引き直す。空 = フィルタなし = 候補も読まない。 */
+function scheduleFilterValueFetch(): void {
   if (filterValueTimer) clearTimeout(filterValueTimer)
-  filterValueCandidates.value = []
-  filterValuesReason.value = 'ok'
-  const trimmed = column.trim()
-  if (!trimmed) return
+  const trimmed = filterColumn.value.trim()
+  if (!trimmed) {
+    filterValueCandidates.value = []
+    filterValuesReason.value = 'ok'
+    filterValueKey = ''
+    return
+  }
   filterValueTimer = setTimeout(() => {
     filterValueTimer = null
     void loadFilterValues(trimmed)
   }, 300)
-})
+}
+
+/**
+ * カラムを変えたら(犹待して)その列の値を引き直す。`immediate` は**保存済みの設定でカラムが既に選ばれている**
+ * 場合に必要(`loadForm` が watch より先に走る = 初期値では発火しない)。SSR では引かない(クライアントのみ)。
+ */
+watch(filterColumn, () => {
+  if (!import.meta.client) return
+  filterValueCandidates.value = []
+  filterValuesReason.value = 'ok'
+  scheduleFilterValueFetch()
+}, { immediate: true })
 
 /** 値をタップして 有効 ⇄ 無効 を切り替える(`toggleFilterValue`)。 */
 function toggleFilterValueClick(name: string): void {
