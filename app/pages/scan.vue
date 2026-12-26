@@ -1025,6 +1025,8 @@ const activeMissingColumns = computed(() =>
         <!-- ミラー + localStorage + ページキャッシュをまとめて捨てる(ためた記録は氏名だけ除去して残す) -->
         <button v-if="offlineMeta?.enabled" class="btn secondary danger" @click="deleteOfflineData">端末のデータを完全に削除</button>
         <NuxtLink class="btn secondary" to="/sync">データの設定</NuxtLink>
+        <!-- VMS 受付（M5・2026-12-26）: この画面（照会・記録モード）とは別の HUB 接続画面への導線 -->
+        <NuxtLink class="btn secondary" to="/hub-scan">VMS受付</NuxtLink>
       </div>
       <p v-if="prepError" class="error">{{ prepError }}</p>
       <!-- 注記(取り込み完了・ローカル記録など)はこの欄の中で出す(閉じている間はカメラを押し下げない) -->

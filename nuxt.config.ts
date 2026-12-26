@@ -113,6 +113,9 @@ export default defineNuxtConfig({
     public: {
       // 本番の公開 baseUrl(tunnel等の外部ホスト)。未設定ならリクエストの Host から導出。
       appUrl: '',
+      // VMS 受付(/hub-scan)が叩く HUB のベース URL。空なら共有定数の本番 URL
+      // (https://hinogaku-hub.hinogakupta.workers.dev)。dev で wrangler dev を指すとき等に上書きする。
+      hubUrl: '',
     },
   },
 
