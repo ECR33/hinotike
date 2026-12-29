@@ -13,7 +13,7 @@
 // 既存画面（/scan の照会・記録モード）とは別ページにして、従来機能への影響をゼロにする。
 // 入口は BottomNav の「管理」dropdown と /scan の管理欄（「VMS 受付」リンク）。
 
-import { parseCheckinPayload, hubCheckin, hubSearch, HUB_URL, type HubCheckinResult } from '#shared/utils/hub'
+import { parseCheckinPayload, hubCheckin, hubSearch, hubGroup, HUB_URL, type HubCheckinResult, type HubGroupResult, type CheckinTicket } from '#shared/utils/hub'
 import { formatJst } from '#shared/utils/scan'
 
 definePageMeta({ keepalive: true, scrollToTop: false })
@@ -55,6 +55,16 @@ const recordedCount = computed(() => session.value.filter((e) => e.status === 'r
 const doneCount = computed(() => session.value.filter((e) => e.status === 'done').length)
 const unknownCount = computed(() => session.value.filter((e) => e.status === 'unknown').length)
 
+// ── グループ（同伴者まとめ）受付（2026-12-29 代表者受付）─────────────────────
+// スキャンしたメンバー1人を起点に、同じグループの全員を表示→選んでまとめて印刷。
+// 遅れてくる人はチェックを外し、到着時に個別スキャンで印刷できる。
+const groupInfo = ref<HubGroupResult | null>(null)
+const groupSelected = ref<string[]>([])
+const groupBusy = ref(false)
+const groupSummary = ref('')
+// グループ印刷に必要なイベント文脈（直近スキャン QR 由来: tenant/code）
+const groupCtx = ref<{ tenant: string; code: string } | null>(null)
+
 function pushEntry(entry: HubEntry) {
   session.value.push(entry)
   last.value = entry
@@ -94,10 +104,69 @@ async function onDetected(raw: string) {
       return
     }
     pushEntry({ code: ticket.code, number: ticket.number, status: res.data.status, fields: res.data.fields, message: res.data.message, at })
+    // 代表者受付: スキャンしたメンバーを起点にグループ全員の取得を試みる（不在なら静かに skip・
+    // 受付本体は成功済みのため。2026-12-29）
+    if (res.data.status === 'recorded' || res.data.status === 'done') {
+      void loadGroupFor(ticket)
+    }
   } catch (e: unknown) {
     errorMessage.value = String(e)
   } finally {
     busy.value = false
+  }
+}
+
+/** スキャンしたメンバー1人を起点にグループ全員の取得（2026-12-29 代表者受付）。
+ *  グループ不在（グループ列なし・その人がグループ所属でない）なら表示せず静かに skip。 */
+async function loadGroupFor(ticket: CheckinTicket) {
+  const token = await accessToken()
+  if (!token) return
+  const res = await hubGroup({ token, hubUrl }, ticket.code, ticket.number)
+  if (!res.ok || !res.data.members || res.data.members.length === 0) {
+    groupInfo.value = null
+    return
+  }
+  groupInfo.value = res.data
+  groupCtx.value = { tenant: ticket.tenant, code: ticket.code }
+  groupSummary.value = ''
+  // 既定選択: 「未印刷」の全員（印刷済みは既定で外す）
+  groupSelected.value = res.data.members.filter((m) => !m.printed && m.number).map((m) => m.number)
+}
+
+/** 選択中のグループメンバーを印刷（checkin を1人ずつ・冪等・印刷済みは done が返る） */
+async function printGroup() {
+  if (!groupCtx.value || groupSelected.value.length === 0) return
+  const token = await accessToken()
+  if (!token) {
+    groupSummary.value = 'ログインセッションを取得できませんでした。再度ログインしてください'
+    return
+  }
+  groupBusy.value = true
+  let recorded = 0
+  let done = 0
+  let failed = 0
+  try {
+    for (const number of groupSelected.value) {
+      const res = await hubCheckin({ token, hubUrl }, { tenant: groupCtx.value.tenant, code: groupCtx.value.code, number }, hubWindow.value)
+      if (!res.ok) {
+        failed++
+      } else if (res.data.status === 'recorded') {
+        recorded++
+      } else if (res.data.status === 'done') {
+        done++
+      } else {
+        failed++
+      }
+    }
+    const parts: string[] = []
+    if (recorded) parts.push(`${recorded}件 印刷キュー投入`)
+    if (done) parts.push(`${done}件 記録済み`)
+    if (failed) parts.push(`${failed}件 失敗`)
+    groupSummary.value = `グループ印刷: ${parts.join('・') || '対象なし'}`
+  } catch (e: unknown) {
+    groupSummary.value = `グループ印刷失敗: ${String(e)}`
+  } finally {
+    groupBusy.value = false
   }
 }
 
@@ -204,6 +273,28 @@ function statusLabel(status: HubEntry['status']): string {
       <p v-if="last.status === 'recorded'" class="muted">印刷は RUNNER が自動で行います（完了まで少しお待ちください）。</p>
     </div>
 
+    <!-- グループ（同伴者まとめ）受付（2026-12-29 代表者受付）。
+         スキャンしたメンバー1人を起点にグループ全員を表示。遅れてくる人はチェックを外し、
+         到着時に個別スキャンで印刷できる。 -->
+    <div v-if="groupInfo" class="card group-card">
+      <p class="result-head">グループ「{{ groupInfo.group }}」 — {{ groupInfo.members.length }} 名</p>
+      <p class="muted">代表者・同伴者の方の受付です。遅れてくる方はチェックを外してください（到着時に個別スキャンで印刷できます）。</p>
+      <ul class="group-list">
+        <li v-for="m in groupInfo.members" :key="m.number">
+          <label class="group-row">
+            <input type="checkbox" :value="m.number" v-model="groupSelected" :disabled="!m.number" />
+            <span class="session-number">{{ m.number }} 番</span>
+            <span v-for="[key, value] in Object.entries(m.fields)" :key="`${m.number}-${key}`" class="session-status">{{ key }}: {{ value }}</span>
+            <span v-if="m.printed" class="session-status done">印刷済み</span>
+          </label>
+        </li>
+      </ul>
+      <button class="btn" :disabled="groupBusy || groupSelected.length === 0" @click="printGroup">
+        <span v-if="groupBusy">印刷中… </span>選択を印刷（{{ groupSelected.length }} 名）
+      </button>
+      <p v-if="groupSummary" class="muted">{{ groupSummary }}</p>
+    </div>
+
     <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
 
     <!-- セッションサマリ（この端末での受付。リロードで消えるが、HUB 側の受付ログが正） -->
@@ -279,4 +370,8 @@ function statusLabel(status: HubEntry['status']): string {
 .session-at { color: var(--muted); font-size: 11px; margin-left: auto; }
 .search-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .search-input { flex: 1; min-width: 140px; font-size: 14px; padding: 8px; border: 1px solid #334155; border-radius: 8px; background: #0b1220; color: var(--text); }
+.group-card .group-list { list-style: none; margin: 6px 0; padding: 0; }
+.group-list li { padding: 2px 0; }
+.group-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.group-row input[type='checkbox'] { width: 16px; height: 16px; }
 </style>

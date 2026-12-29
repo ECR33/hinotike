@@ -137,3 +137,27 @@ export async function hubSearch(opts: HubRequestOpts, code: string, q: string): 
     method: 'GET',
   })
 }
+
+/** グループメンバー（/api/group の返却・2026-12-29 代表者受付: メンバー1人→グループ全員） */
+export interface HubGroupMember {
+  number: string
+  /** 券面・表示用のフィールド（display + print 列） */
+  fields: Record<string, string>
+  /** 印刷済みか（HUB の DO 冪等キャッシュ由来） */
+  printed: boolean
+}
+
+/** GET /api/event/<code>/group?q= の応答 */
+export interface HubGroupResult {
+  /** グループの値（名簿の groupColumn） */
+  group: string
+  members: HubGroupMember[]
+}
+
+/** GET /api/event/<code>/group?q=<メンバーの番号 or 氏名> — グループ（同伴者まとめ）全員を返す。
+ *  代表者受付用（2026-12-29）: スキャンしたメンバー1人を起点に、同じグループの全員を取得する。 */
+export async function hubGroup(opts: HubRequestOpts, code: string, q: string): Promise<HubCallResult<HubGroupResult>> {
+  return hubFetchJson<HubGroupResult>(opts, `/api/event/${encodeURIComponent(code)}/group?q=${encodeURIComponent(q)}`, {
+    method: 'GET',
+  })
+}
